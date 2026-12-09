@@ -25,6 +25,11 @@ SELECT lives_ok($$SELECT public.set_work_order_photo_contributor(pg_temp.key(30)
 SELECT lives_ok($$SELECT public.set_work_order_photo_contributor(pg_temp.key(30),'photo-room-3@example.test','site_manager')$$,'manager admits construction supervisor');
 SELECT public.set_work_order_photo_checkpoint(pg_temp.key(30),'West bank','before');
 SELECT public.set_work_order_photo_checkpoint(pg_temp.key(31),'West bank','after');
+SELECT public.set_work_order_photo_checkpoint(pg_temp.key(31),'West bank','during');
+SELECT public.set_work_order_photo_checkpoint(pg_temp.key(31),'West bank','during');
+SELECT is((SELECT count(*) FROM public.audit_events WHERE entity_id=pg_temp.key(31) AND event_type='work_order.photo_checkpoint_changed' AND actor=pg_temp.key(1)::text),2::bigint,'checkpoint retry produces no extra system event');
+SELECT ok(EXISTS(SELECT 1 FROM public.audit_events WHERE entity_id=pg_temp.key(31) AND event_type='work_order.photo_checkpoint_changed' AND source='database_trigger' AND after_data->>'previousPhase'='after' AND after_data->>'phase'='during'),'checkpoint change retains old and new phase');
+SELECT throws_ok($$INSERT INTO public.audit_events(project_id,event_type,entity_type,entity_id,title,actor,source) VALUES(pg_temp.key(20),'work_order.photo_access_changed','work_order',pg_temp.key(30),'Forged event',pg_temp.key(1)::text,'database_trigger')$$,'42501',NULL,'direct work-order audit forgery is still rejected');
 SELECT is((SELECT count(*) FROM public.list_work_order_photo_series(pg_temp.key(30),true)),2::bigint,'manager sees both grouped phases');
 SELECT set_config('request.jwt.claim.sub',pg_temp.key(2)::text,true);
 SELECT is((SELECT count(*) FROM public.list_work_order_photo_rooms()),1::bigint,'one assigned photo job');
@@ -61,6 +66,9 @@ SELECT is((SELECT count(*) FROM storage.objects WHERE id=pg_temp.key(60)),1::big
 SELECT set_config('request.jwt.claim.sub',pg_temp.key(1)::text,true);
 SELECT is((SELECT count(*) FROM public.list_work_order_evidence_sources(pg_temp.key(30),pg_temp.key(10),pg_temp.key(20),'task_photo',NULL,20)),1::bigint,'manager can select external original for existing evidence and report flow');
 SELECT public.set_work_order_photo_contributor(pg_temp.key(30),'photo-room-2@example.test',NULL);
+SELECT public.set_work_order_photo_contributor(pg_temp.key(30),'photo-room-2@example.test',NULL);
+SELECT is((SELECT count(*) FROM public.audit_events WHERE entity_id=pg_temp.key(30) AND event_type='work_order.photo_access_changed' AND actor=pg_temp.key(1)::text AND after_data->>'userId'=pg_temp.key(2)::text),2::bigint,'grant and revocation are audited once each');
+SELECT ok(EXISTS(SELECT 1 FROM public.audit_events WHERE entity_id=pg_temp.key(30) AND event_type='work_order.photo_access_changed' AND source='database_trigger' AND after_data->>'userId'=pg_temp.key(2)::text AND after_data->>'previousRole'='municipality' AND after_data->'role'='null'::jsonb),'revocation retains the previous role and actor');
 SELECT set_config('request.jwt.claim.sub',pg_temp.key(2)::text,true);
 SELECT throws_ok($$SELECT public.get_work_order_photo_room(pg_temp.key(30))$$,'42501',NULL,'revoked photographer cannot reopen job');
 SELECT ok(NOT public.can_verify_work_order_contribution(pg_temp.key(20),pg_temp.key(50)),'revocation invalidates fresh verification');
