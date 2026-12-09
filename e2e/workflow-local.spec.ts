@@ -74,7 +74,7 @@ async function retryUsageAfterLostResponse(
   }
 }
 
-test("employee completes a documented job from the map and a separate manager reviews its report", async ({
+test("employee corrects a returned job from the map and a separate manager approves its report", async ({
   page,
   browser,
 }) => {
@@ -422,8 +422,59 @@ test("employee completes a documented job from the map and a separate manager re
     const leader = await leaderContext.newPage();
     leader.on("pageerror", (error) => errors.push(error.message));
     await login(leader, data.manager, data.organization);
-    await leader.goto(`/app/projects/${projectId}?tab=handlinger&task=${actionId}&work=submission`);
+    const reviewUrl = `/app/projects/${projectId}?tab=handlinger&task=${actionId}&work=submission`;
+    const returnReason = "Præcisér, hvilken stedkontrol originalfotoet dokumenterer.";
+    const correctedEvidence = "Originalfotoet dokumenterer den syntetiske stedkontrol i jobkortet.";
+    await leader.goto(reviewUrl);
+    await leader.getByRole("button", { name: "Returnér med mangler", exact: true }).click();
+    await leader
+      .getByLabel("Gennemgået omfang, resultat og eventuelle mangler", { exact: true })
+      .fill(returnReason);
+    await leader.getByRole("button", { name: "Gem afleveringshandling", exact: true }).click();
+    await expect(leader.getByText(`Begrundelse: ${returnReason}`, { exact: true })).toBeVisible();
+    await expect(
+      leader.getByRole("button", { name: "Godkend denne aflevering", exact: true }),
+    ).toHaveCount(0);
+
+    task = await myJob(page, actionId);
+    await task.getByRole("button", { name: "Gå til aflevering", exact: true }).click();
+    await expect(task.getByText(`Begrundelse: ${returnReason}`, { exact: true })).toBeVisible();
+    await task.getByRole("button", { name: "Genåbn til rettelse", exact: true }).click();
+    await task
+      .getByLabel("Begrundelse for afleveringshandlingen", { exact: true })
+      .fill("Præciserer koblingen mellem stedkontrol og originalfoto.");
+    await task.getByRole("button", { name: "Gem afleveringshandling", exact: true }).click();
+    await task.getByRole("button", { name: "Åbn dokumentationen", exact: true }).click();
+    const correction = task.getByRole("region", { name: "Opgavens dokumentation", exact: true });
+    await correction.getByRole("button", { name: "Ret kobling", exact: true }).first().click();
+    await correction.getByLabel("Begrundelse", { exact: true }).fill(correctedEvidence);
+    await correction.getByRole("button", { name: "Gem dokumentation", exact: true }).click();
+    await expect(correction.getByText(correctedEvidence, { exact: true })).toBeVisible();
+    await task.getByRole("button", { name: "Gå til status og logbog", exact: true }).click();
+    status = task.getByRole("region", { name: "Operationel status og logbog", exact: true });
+    await status.getByRole("button", { name: "Bekræft udført", exact: true }).click();
+    await status.getByRole("button", { name: "Gem statusversion", exact: true }).click();
+    await expect(status).toContainText("Status: Udført · version 9");
+    await task.getByRole("button", { name: "Gå til aflevering", exact: true }).click();
+    await task
+      .getByLabel("Bemærkning til afleveringen", { exact: true })
+      .fill("Syntetisk rettelse med præciseret dokumentation af stedkontrollen.");
+    await task.getByRole("button", { name: "Gem afleveringsversion", exact: true }).click();
+    await expect(
+      task.getByRole("heading", { name: "Afleveringsversion 2", exact: true }),
+    ).toBeVisible();
+    await task.getByRole("button", { name: "Aflevér til gennemgang", exact: true }).click();
+    await task
+      .getByLabel("Begrundelse for afleveringshandlingen", { exact: true })
+      .fill("Det rettede afleveringsgrundlag er klar til ny gennemgang.");
+    await task.getByRole("button", { name: "Gem afleveringshandling", exact: true }).click();
+    await expect(task).toContainText("Afleveret");
+
+    await leader.reload();
     await leader.getByRole("button", { name: "Godkend denne aflevering", exact: true }).click();
+    await expect(
+      leader.getByText("Godkend denne aflevering · afleveringsversion 2", { exact: true }),
+    ).toBeVisible();
     await leader
       .getByLabel("Gennemgået omfang, resultat og eventuelle mangler", { exact: true })
       .fill(
@@ -444,10 +495,10 @@ test("employee completes a documented job from the map and a separate manager re
           actor: result.data.state?.created_by,
         };
       })
-      .toEqual({ status: "approved", version: 7, actor: data.manager.id });
+      .toEqual({ status: "approved", version: 11, actor: data.manager.id });
     await leader.reload();
     await leader
-      .getByRole("button", { name: "Klargør rapportkladde for afleveringsversion 1", exact: true })
+      .getByRole("button", { name: "Klargør rapportkladde for afleveringsversion 2", exact: true })
       .click();
     await leader.getByRole("link", { name: "Åbn den gemte rapport", exact: true }).click();
     await expect(leader).toHaveURL(/\/app\/reports\/preview\?/);
