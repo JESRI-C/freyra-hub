@@ -461,6 +461,13 @@ test("employee corrects a returned job from the map and a separate manager appro
     await status.getByRole("button", { name: "Bekræft udført", exact: true }).click();
     await status.getByRole("button", { name: "Gem statusversion", exact: true }).click();
     await expect(status).toContainText("Status: Udført · version 9");
+    const correctedBasis = await worker.rpc("get_work_order_submission_context", {
+      p_action_id: actionId,
+      p_organization_id: data.workflow.organizationId,
+      p_project_id: projectId,
+    });
+    expect(correctedBasis.error).toBeNull();
+    expect(correctedBasis.data).toMatchObject({ can_prepare: true, gaps: [], latest_version: 1 });
     await task.getByRole("button", { name: "Gå til aflevering", exact: true }).click();
     await task
       .getByLabel("Bemærkning til afleveringen", { exact: true })
