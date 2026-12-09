@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { CalendarDate } from "./action-execution";
+import { VisitTimeSchema } from "./work-order-visit";
 import { WorkOrderActionIdSchema } from "./work-order-access";
 import { WorkOrderStatusSchema } from "./work-order-lifecycle";
 
@@ -139,6 +140,7 @@ export const ManagerWorkOrderSchema = z
     plan_version_id: uuid.nullable(),
     planned_start: CalendarDate.nullable(),
     planned_end: CalendarDate.nullable(),
+    visit_time: VisitTimeSchema.nullish(),
     due_date: CalendarDate.nullable(),
     site_id: uuid.nullable(),
     site_name: z.string().nullable(),

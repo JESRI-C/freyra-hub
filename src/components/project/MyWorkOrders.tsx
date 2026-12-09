@@ -27,6 +27,7 @@ import { FieldWorkOrderDirections } from "./FieldWorkOrderDirections";
 import { WorkOrderVisitResults } from "./WorkOrderVisitResults";
 import { WorkOrderMaterials } from "./WorkOrderMaterials";
 import { WorkOrderTimePanel } from "./WorkOrderTimePanel";
+import { PhotoInvitationList, WorkOrderPhotoRoom } from "./WorkOrderPhotoRoom";
 import { WorkOrderSubmissionPanel } from "./WorkOrderSubmissionPanel";
 import { CaseCustomerPanel } from "./CaseCustomerPanel";
 const button =
@@ -123,6 +124,7 @@ function WorkOrderBoard({
                         {scheduleLabel({
                           start: task.plan.plannedStart,
                           end: task.plan.plannedEnd,
+                          visitTime: task.plan.visitTime,
                         })}
                         {task.plan.locationNote && ` · ${task.plan.locationNote}`}
                       </span>
@@ -146,11 +148,15 @@ function WorkOrderBoard({
 }
 
 export function MyWorkOrders({
+  photoActionId,
+  photoReport,
   linkedActionId,
   linkedBookingId,
   scannedEquipmentId,
   completionIntent = false,
 }: {
+  photoActionId?: string;
+  photoReport?: "punkt" | "sag";
   linkedActionId?: string;
   linkedBookingId?: string;
   scannedEquipmentId?: string;
@@ -176,7 +182,7 @@ export function MyWorkOrders({
         <Link
           to="/login"
           search={{
-            next: linkedActionId
+            next: photoActionId ? "/opgaver?foto=" + encodeURIComponent(photoActionId) + (photoReport ? "&rapport="+photoReport : "") : linkedActionId
               ? "/opgaver?job=" +
                 encodeURIComponent(linkedActionId) +
                 (completionIntent ? "&mode=finish" : "") +
@@ -191,6 +197,7 @@ export function MyWorkOrders({
         </Link>
       </main>
     );
+  if (photoActionId) return <WorkOrderPhotoRoom key={[user.id,photoActionId,photoReport].join(":")} actorId={user.id} actionId={photoActionId} report={photoReport}/>;
   if (linkedActionId) {
     return (
       <LinkedMyWorkOrder
@@ -358,6 +365,7 @@ function MyTasks({ actorId }: { actorId: string }) {
           {tasks.isFetching ? "Henter…" : "Opdater opgaver"}
         </button>
       </header>
+      {!activeTaskId && <PhotoInvitationList actorId={actorId}/>}
       {!activeTaskId && <WorkspaceGuide {...programPageGuide("/opgaver")!} />}
       {!activeTaskId && (
         <div role="group" aria-label="Visning af mine opgaver" className="flex gap-2">
@@ -668,6 +676,7 @@ function TaskCard({
   return (
     <article className="min-w-0 space-y-3 rounded-2xl border bg-card p-4">
       <h2 className="text-lg font-semibold">{task.plan.title}</h2>
+      {active && <Link to="/opgaver" search={{foto:task.action_id}} className="inline-block py-2 underline">Fælles fotodokumentation</Link>}
       <p className="text-sm font-medium">
         {task.task_status ? workOrderStatusLabels[task.task_status] : "Status ikke oplyst"}
         {` · Arbejdsgrundlag version ${task.plan_version}`}
@@ -687,7 +696,7 @@ function TaskCard({
           <dt className="font-medium">
             {task.plan.plannedEnd ? "Planlagt periode" : "Planlagt start"}
           </dt>
-          <dd>{scheduleLabel({ start: task.plan.plannedStart, end: task.plan.plannedEnd })}</dd>
+          <dd>{scheduleLabel({ start: task.plan.plannedStart, end: task.plan.plannedEnd, visitTime: task.plan.visitTime })}</dd>
         </div>
         {task.plan.locationNote && (
           <div>

@@ -28,6 +28,7 @@ export async function uploadFieldPhoto(input: {
   onProgress?: (percent: number) => void;
   signal?: AbortSignal;
   expectedActorId?: string;
+  contribution?: true;
 }) {
   if (input.signal?.aborted) throw new Error("Uploaden er sat på pause. Behold originalfilen.");
   const projectId = FieldPhotoUuid.parse(input.projectId),
@@ -96,7 +97,14 @@ export async function uploadFieldPhoto(input: {
       "Overførslen er modtaget; serverkontrollen er sat på pause. Behold originalfilen.",
     );
   const receipt = parseFieldPhotoReceipt(
-    await verifyFieldPhoto({ data: { projectId, uploadId, expectedActorId: actor } }),
+    await verifyFieldPhoto({
+      data: {
+        projectId,
+        uploadId,
+        expectedActorId: actor,
+        ...(input.contribution ? { contribution: input.contribution } : {}),
+      },
+    }),
     upload,
   );
   if (receipt.status !== "verified")

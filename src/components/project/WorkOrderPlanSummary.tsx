@@ -22,6 +22,7 @@ export function WorkOrderPlanSummary({
         {plan.profile ? workOrderProfileLabels[plan.profile] : "Metodeprofil uafklaret"} ·{" "}
         {plan.plannedStart ?? "Start uafklaret"}
         {plan.plannedEnd ? ` til ${plan.plannedEnd}` : ""}
+        {plan.visitTime && ` · fra kl. ${plan.visitTime.start} til kl. ${plan.visitTime.end}`}
       </p>
       <p>
         Planens ansvarlige:{" "}

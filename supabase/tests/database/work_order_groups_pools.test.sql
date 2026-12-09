@@ -373,6 +373,29 @@ SELECT is((SELECT snapshot->0->>'time_id' FROM public.project_approved_time_draf
 SELECT ok(NOT (SELECT r.approved FROM public.list_work_order_time_for_review(
  pg_temp.k(11),pg_temp.k(21),pg_temp.k(37),'2026-11-03') r),'approval does not carry to a corrected version');
 SELECT is((SELECT count(*)::integer FROM public.audit_events WHERE entity_id=pg_temp.k(37) AND event_type='work_order.execution_saved'),1,'field revision and retry emit one scoped execution audit event');
+-- Backdate the fixture starts as database owner; real mobile users can only start on the server clock.
+RESET ROLE;
+INSERT INTO public.work_order_timer_intervals(id,action_id,organization_id,project_id,actor_id,started_at)
+VALUES (pg_temp.k(410),pg_temp.k(37),pg_temp.k(11),pg_temp.k(21),pg_temp.k(2),'2001-03-10T09:00:00Z');
+SET LOCAL ROLE authenticated;
+SELECT set_config('request.jwt.claim.sub',pg_temp.k(2)::text,true);
+SELECT throws_ok($$INSERT INTO public.work_order_timer_intervals(id,action_id,organization_id,project_id)
+ VALUES(pg_temp.k(411),pg_temp.k(37),pg_temp.k(11),pg_temp.k(21))$$,'23505',NULL,'only one timer may run for this performer and job');
+UPDATE public.work_order_timer_intervals SET stopped_at='2001-03-10T09:10:00Z' WHERE id=pg_temp.k(410);
+RESET ROLE;
+INSERT INTO public.work_order_timer_intervals(id,action_id,organization_id,project_id,actor_id,started_at)
+VALUES (pg_temp.k(411),pg_temp.k(37),pg_temp.k(11),pg_temp.k(21),pg_temp.k(2),'2001-03-10T09:15:00Z');
+SET LOCAL ROLE authenticated;
+UPDATE public.work_order_timer_intervals SET stopped_at='2001-03-10T09:30:00Z' WHERE id=pg_temp.k(411);
+UPDATE public.work_order_timer_intervals SET stopped_at='2001-03-10T10:00:00Z' WHERE id=pg_temp.k(411);
+SELECT is((SELECT array_agg(minutes ORDER BY version) FROM public.work_order_time_versions
+  WHERE action_id=pg_temp.k(37) AND actor_id=pg_temp.k(2) AND work_date='2001-03-10'),ARRAY[10,25],
+  'two field visits exclude the five-minute pause and repeated stop leaves time versions intact');
+SELECT is((SELECT stopped_at FROM public.work_order_timer_intervals WHERE id=pg_temp.k(411)),
+  '2001-03-10T09:30:00Z'::timestamptz,'replayed stop keeps the original instant');
+SELECT set_config('request.jwt.claim.sub',pg_temp.k(3)::text,true);
+SELECT is((SELECT count(*)::integer FROM public.work_order_timer_intervals WHERE id=pg_temp.k(411)),0,
+  'another performer cannot read the timer endpoint for the first performer');
 RESET ROLE;
 UPDATE public.project_members SET role='viewer' WHERE project_id=pg_temp.k(21) AND user_id=pg_temp.k(2);
 SET LOCAL ROLE authenticated;

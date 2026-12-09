@@ -9,6 +9,7 @@ import {
 } from "@/lib/work-order-access.functions";
 import type { WorkOrderScope, WorkOrderAccessVersion } from "@/lib/work-order-access";
 import type { WorkOrderPerson } from "@/lib/work-order-assignments";
+import { PhotoContributorSettings, PhotoCheckpointSettings } from "./WorkOrderPhotoRoom";
 const control =
   "mt-1 block min-h-11 w-full min-w-0 rounded-xl border bg-background px-3 py-2 text-base";
 const button =
@@ -124,6 +125,18 @@ function AccessPanel({ scope, actorId, members, onEditing }: Props) {
                 onEditing(value);
               }}
             />
+          )}
+          {!editing && (
+            <>
+              <a
+                href={"/opgaver?foto=" + encodeURIComponent(scope.actionId)}
+                className="inline-block py-2 underline"
+              >
+                Åbn fælles fotodokumentation
+              </a>
+              <PhotoContributorSettings actorId={actorId} actionId={scope.actionId} />
+              <PhotoCheckpointSettings actorId={actorId} actionId={scope.actionId} />
+            </>
           )}
         </>
       )}

@@ -7,6 +7,18 @@ export type LocalFixture = {
   manager: FixtureActor;
   field: FixtureActor;
   registryAdmin: FixtureActor;
+  naturePilot: {
+    organization: string;
+    projectName: string;
+    organizationId: string;
+    projectId: string;
+    siteId: string;
+    beforeId: string;
+    duringId: string;
+    afterId: string;
+    day: string;
+    users: Record<"manager" | "fieldA" | "fieldB" | "builder" | "municipality", FixtureActor>;
+  };
   collections: {
     customerId: string;
     customerName: string;

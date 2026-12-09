@@ -7,7 +7,22 @@ export const Route = createFileRoute("/opgaver")({
   head: () => ({ meta: [{ title: "Mine opgaver — Freyra" }] }),
   validateSearch: (
     search,
-  ): { job?: string; mode?: "finish"; booking?: string; equipment?: string } => {
+  ): {
+    job?: string;
+    mode?: "finish";
+    booking?: string;
+    equipment?: string;
+    foto?: string;
+    rapport?: "punkt" | "sag";
+  } => {
+    const photo = WorkOrderActionIdSchema.safeParse(search.foto);
+    if (photo.success)
+      return {
+        foto: photo.data.toLowerCase(),
+        ...(search.rapport === "punkt" || search.rapport === "sag"
+          ? { rapport: search.rapport }
+          : {}),
+      };
     const equipment = z.string().uuid().safeParse(search.equipment);
     const booking = z.string().uuid().safeParse(search.booking);
     const job = WorkOrderActionIdSchema.safeParse(search.job);
@@ -25,9 +40,11 @@ export const Route = createFileRoute("/opgaver")({
 });
 
 function PersonalOrdersPage() {
-  const { job, mode, booking, equipment } = Route.useSearch();
+  const { job, mode, booking, equipment, foto, rapport } = Route.useSearch();
   return (
     <MyWorkOrders
+      photoActionId={foto}
+      photoReport={rapport}
       linkedActionId={job}
       completionIntent={mode === "finish"}
       linkedBookingId={booking}

@@ -13,10 +13,11 @@ import {
   type FieldPhotoReceipt,
 } from "@/lib/field-photo-upload";
 
-interface RpcClient {
+export interface PhotoVerificationRpcClient {
   rpc(name: string, args: Record<string, unknown>): PromiseLike<{ data: unknown; error: unknown }>;
 }
 export interface RequestClient extends ProjectAuthorizationClient {
+  rpc?: PhotoVerificationRpcClient["rpc"];
   storage: {
     from(bucket: string): {
       createSignedUrl(
@@ -29,29 +30,40 @@ export interface RequestClient extends ProjectAuthorizationClient {
 
 interface Dependencies {
   authorize: typeof requireProjectNatureAccess;
-  writer(): Promise<RpcClient>;
+  writer(): Promise<PhotoVerificationRpcClient>;
   hash: typeof downloadAndHashFieldPhoto;
 }
-const defaults: Dependencies = {
+const defaults = {
   authorize: requireProjectNatureAccess,
-  writer: async () =>
-    (await import("@/integrations/supabase/client.server")).supabaseAdmin as unknown as RpcClient,
   hash: downloadAndHashFieldPhoto,
 };
 export async function executeVerifyFieldPhoto(
-  raw: { projectId: string; uploadId: string },
+  raw: { projectId: string; uploadId: string; contribution?: true },
   actorId: string,
   client: RequestClient,
-  overrides: Partial<Dependencies> = {},
+  overrides: Partial<Dependencies> & Pick<Dependencies, "writer">,
 ): Promise<FieldPhotoReceipt> {
   const input = z
-      .object({ projectId: FieldPhotoUuid, uploadId: FieldPhotoUuid })
+      .object({
+        projectId: FieldPhotoUuid,
+        uploadId: FieldPhotoUuid,
+        contribution: z.literal(true).optional(),
+      })
       .strict()
       .parse(raw),
     deps = { ...defaults, ...overrides };
-  const access = await deps.authorize(client, actorId, input.projectId);
-  if (!access.canPersist && access.role !== "field")
-    throw new Error("Du kan ikke kontrollere projektets originalfiler.");
+  if (input.contribution) {
+    const grant = await client.rpc?.("can_verify_work_order_contribution", {
+      p_project_id: input.projectId,
+      p_upload_id: input.uploadId,
+    });
+    if (grant?.error || grant?.data !== true)
+      throw new Error("Du har ikke fotoadgang til denne original.");
+  } else {
+    const access = await deps.authorize(client, actorId, input.projectId);
+    if (!access.canPersist && access.role !== "field")
+      throw new Error("Du kan ikke kontrollere projektets originalfiler.");
+  }
   const writer = await deps.writer();
   const args = { p_project_id: input.projectId, p_upload_id: input.uploadId, p_actor_id: actorId };
   const prepared = await writer.rpc("prepare_field_photo_verification", args);

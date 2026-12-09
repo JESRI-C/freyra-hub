@@ -15,6 +15,7 @@ import { CalendarDate } from "@/lib/action-execution";
 import { createActorBoundSupabaseClient } from "@/lib/supabase/client";
 import type { ProjectScope } from "@/services/project-workspace-service";
 import { useWorkOrderEditorLock } from "./useWorkOrderEditorLock";
+import { WorkOrderTimer } from "./WorkOrderTimer";
 
 const table = "work_order_time_versions";
 const fields = "id,version,minutes,reason";
@@ -171,6 +172,14 @@ export function WorkOrderTimePanel({
       className="space-y-3 rounded-xl border bg-card p-3 text-sm"
     >
       <h3 className="font-semibold">Min tid på opgaven</h3>
+      {canWrite && (
+        <WorkOrderTimer
+          scope={scope}
+          actorId={actorId}
+          actionId={actionId}
+          disabled={!!draft || busy}
+        />
+      )}
       <p>
         Angiv dagens samlede arbejdstid på denne opgave. En rettelse bliver gemt som en ny version.
       </p>
