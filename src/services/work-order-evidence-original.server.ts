@@ -20,8 +20,9 @@ type Signer = {
     };
   };
 };
+type OriginalClient = WorkOrderRequestClient & Partial<Signer>;
 export async function signWorkOrderEvidenceOriginal(
-  client: WorkOrderRequestClient,
+  client: OriginalClient,
   actorId: string,
   raw: unknown,
   deps?: { signer: () => Promise<Signer>; origin: string },
@@ -29,7 +30,7 @@ export async function signWorkOrderEvidenceOriginal(
   return signOriginal(client, actorId, raw, "get_work_order_evidence_original", deps);
 }
 export async function signWorkOrderCapturedPhotoOriginal(
-  client: WorkOrderRequestClient,
+  client: OriginalClient,
   actorId: string,
   raw: unknown,
   deps?: { signer: () => Promise<Signer>; origin: string },
@@ -37,7 +38,7 @@ export async function signWorkOrderCapturedPhotoOriginal(
   return signOriginal(client, actorId, raw, "get_work_order_captured_photo_original", deps);
 }
 async function signOriginal(
-  client: WorkOrderRequestClient,
+  client: OriginalClient,
   actorId: string,
   raw: unknown,
   rpcName: "get_work_order_evidence_original" | "get_work_order_captured_photo_original",
@@ -76,10 +77,12 @@ async function signOriginal(
       return r;
     };
     const pin = await read();
-    const signer = deps
-      ? await deps.signer()
-      : (await import("@/integrations/supabase/client.server")).supabaseAdmin;
-    const result = await signer.storage
+    let storage = client.storage;
+    if (deps) storage = (await deps.signer()).storage;
+    else if (process.env.SUPABASE_SERVICE_ROLE_KEY)
+      storage = (await import("@/integrations/supabase/client.server")).supabaseAdmin.storage;
+    if (!storage) throw new WorkOrderRequestError("unavailable");
+    const result = await storage
       .from("project-media")
       .createSignedUrl(pin.original.storagePath, 60);
     if (result.error || !result.data) throw new WorkOrderRequestError("unavailable");

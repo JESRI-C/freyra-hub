@@ -13,11 +13,11 @@ import {
 import { syntheticPhoto } from "./synthetic-photo";
 import { readZip } from "./read-zip";
 
-const title = "Kommunens førkontrol af den markerede brink";
-const firstReason = "Kommunens foto viser den afmærkede beskyttelseszone.";
-const returnReason = "Angiv hvilken del af afmærkningen kommunen har fotograferet.";
+const title = "Afspærring set fra byggepladsen";
+const firstReason = "Byggeledelsens foto viser den afmærkede beskyttelseszone.";
+const returnReason = "Angiv hvilken del af afmærkningen byggeledelsen har fotograferet.";
 const correction =
-  "Kommunens original viser afmærkningen ved den vestlige brink før byggearbejdet.";
+  "Byggeledelsens original viser afmærkningen ved den vestlige brink under byggearbejdet.";
 const approved =
   "Driftslederen har gennemgået den præciserede stedreference og det verificerede originalfoto.";
 
@@ -54,21 +54,21 @@ async function action(page: Page, button: string, reason: string, isReview: bool
   await page.getByRole("button", { name: "Gem afleveringshandling", exact: true }).click();
 }
 
-test("vandløbssagens godkendte aflevering fastholder kommunens originale foto", async ({
+test("vandløbssagens godkendte aflevering fastholder byggeledelsens originale foto", async ({
   page,
   browser,
 }) => {
   test.setTimeout(360_000);
   const { baseURL, apiUrl, naturePilot: pilot } = readHostedNaturePilot();
-  const { users, projectId, organizationId, beforeId } = pilot;
+  const { users, projectId, organizationId, duringId } = pilot;
   const scope = {
     p_project_id: projectId,
     p_organization_id: organizationId,
-    p_action_id: beforeId,
+    p_action_id: duringId,
   };
   const makeId = (name: string) => {
     const hex = createHash("sha256")
-      .update(beforeId + "/report/" + name)
+      .update(duringId + "/report/" + name)
       .digest("hex");
     return [
       hex.slice(0, 8),
@@ -80,29 +80,23 @@ test("vandløbssagens godkendte aflevering fastholder kommunens originale foto",
   };
   await restrictPilotRequests(page, baseURL);
   await verifyHostedPilotBuild(page, baseURL);
-  const room = "/opgaver?foto=" + beforeId;
-  await page.goto("/login?next=" + encodeURIComponent(room));
-  await page.getByLabel("E-mail", { exact: true }).fill(users.municipality.email);
-  await page.getByLabel("Adgangskode", { exact: true }).fill(users.municipality.password);
   const signIn = page.waitForRequest(
     (r) => new URL(r.url()).origin === apiUrl && new URL(r.url()).pathname === "/auth/v1/token",
   );
-  await page.getByRole("button", { name: "Log ind", exact: true }).click();
+  await login(page, users.fieldA, pilot.organization);
   const key = await (await signIn).headerValue("apikey");
   if (!key) throw new Error("Pilotens offentlige API-nøgle mangler.");
-  await expect(page).toHaveURL((url) => url.pathname + url.search === room);
   const [worker, manager] = await Promise.all([
     actor(apiUrl, key, users.fieldA),
     actor(apiUrl, key, users.manager),
   ]);
   const originals = async () =>
     rpc(worker, "list_work_order_photo_entries", {
-      p_action_id: beforeId,
+      p_action_id: duringId,
       p_after: null,
       p_limit: 100,
     });
   const image = await sharp(syntheticPhoto())
-    .resize(78, 74)
     .jpeg()
     .withExif({
       IFD3: {
@@ -114,28 +108,14 @@ test("vandløbssagens godkendte aflevering fastholder kommunens originale foto",
     })
     .toBuffer();
   const digest = createHash("sha256").update(image).digest("hex");
-  let external = (await originals()).find((p: { title: string }) => p.title === title);
-  if (!external) {
-    await page.getByLabel("Tag eller vælg billede").setInputFiles({
-      name: "kommunens-syntetiske-brink.jpg",
-      mimeType: "image/jpeg",
-      buffer: image,
-    });
-    await page.getByLabel("Hvad viser billedet?").fill(title);
-    await page
-      .getByLabel("Bemærkning")
-      .fill("Kommunal stedkontrol i den syntetiske beskyttelseszone.");
-    await page.getByRole("button", { name: "Gem foto på opgaven" }).click();
-    await expect(
-      page
-        .getByRole("figure")
-        .filter({ has: page.getByRole("heading", { name: title, exact: true }) }),
-    ).toContainText("Kommune");
-    external = (await originals()).find((p: { title: string }) => p.title === title);
-  }
+  const external = (await originals()).find((p: { title: string }) => p.title === title);
+  if (!external)
+    throw new Error(
+      "Byggeledelsens originale offlinefoto er endnu ikke verificeret i pilotens fotolog.",
+    );
   expect(external).toMatchObject({
-    contributor_id: users.municipality.id,
-    contributor_role: "municipality",
+    contributor_id: users.builder.id,
+    contributor_role: "site_manager",
     sha256: digest,
   });
   const state = async () => (await rpc(worker, "get_work_order_review_context", scope)).state;
@@ -149,7 +129,7 @@ test("vandløbssagens godkendte aflevering fastholder kommunens originale foto",
     const result = await worker
       .from(table)
       .select(fields)
-      .eq("action_id", beforeId)
+      .eq("action_id", duringId)
       .eq("project_id", projectId)
       .order("version", { ascending: false })
       .limit(1)
@@ -163,7 +143,9 @@ test("vandløbssagens godkendte aflevering fastholder kommunens originale foto",
   };
   const plan = await latest("work_order_plan_versions", "id,version");
   const assignment = await latest("work_order_assignment_versions", "id,version");
-  if (!plan || !assignment) throw new Error("Pilotens før-opgave mangler en plan eller tildeling.");
+  if (!plan || !assignment)
+    throw new Error("Pilotens omplanlagte opgave mangler en plan eller tildeling.");
+  expect(assignment.version).toBeGreaterThan(1);
   let execution = await latest("work_order_execution_bindings", "workspace_entry_id,version");
   let step = await state();
   async function transition(target: string) {
@@ -180,7 +162,7 @@ test("vandløbssagens godkendte aflevering fastholder kommunens originale foto",
         ...(target === "started"
           ? {
               startedAt: pilot.day + "T08:00:00Z",
-              startedSource: "Syntetisk førtilsyn ved byggepladsen.",
+              startedSource: "Syntetisk tilsyn under arbejdet ved byggepladsen.",
             }
           : {}),
       },
@@ -196,7 +178,7 @@ test("vandløbssagens godkendte aflevering fastholder kommunens originale foto",
       p_expected_version: 0,
       p_execution: {
         schema: "freyra.action-execution/v1",
-        actionId: beforeId,
+        actionId: duringId,
         surveyRoundId: null,
         dataBasis: "synthetic",
         workType: "other",
@@ -206,12 +188,12 @@ test("vandløbssagens godkendte aflevering fastholder kommunens originale foto",
         method: "Visuel kontrol af markeringer",
         reach: "Vestlige brink ved kontrolpunktet",
         performedBy: "Vandløbsmedarbejder",
-        sourceReference: "Feltregistrering og kommunens geotaggede originalfoto",
+        sourceReference: "Feltregistrering og byggeledelsens geotaggede originalfoto",
         evidenceIds: [],
         deviation: "",
         correctionReason: "",
         coverage: "limited",
-        coverageDescription: "Syntetisk førtilsyn af den afmærkede strækning.",
+        coverageDescription: "Syntetisk tilsyn under arbejdet af den afmærkede strækning.",
       },
       p_performed_by_id: users.fieldA.id,
       p_deviation_reason: "",
@@ -227,7 +209,7 @@ test("vandløbssagens godkendte aflevering fastholder kommunens originale foto",
     p_expected_version: 0,
     p_definition: {
       schema: "freyra.field-job-template/v1",
-      title: "Førkontrol af beskyttelseszonen",
+      title: "Kontrol af beskyttelseszonen under byggearbejdet",
       domain: "nature",
       fields: [{ key: "boundary", label: "Afmærkning ved brinken", type: "text", required: true }],
     },
@@ -237,7 +219,7 @@ test("vandløbssagens godkendte aflevering fastholder kommunens originale foto",
     ...scope,
     p_template_version_id: templates[0].id,
     p_expected_version: 0,
-    p_values: { boundary: "Beskyttelseszonen er afmærket før arbejdets start." },
+    p_values: { boundary: "Beskyttelseszonen er afmærket under arbejdet." },
     p_status: "recorded",
     p_correction_reason: "",
     p_request_id: makeId("observation-v1"),
@@ -257,24 +239,16 @@ test("vandløbssagens godkendte aflevering fastholder kommunens originale foto",
   if (!(await latest("work_order_evidence_versions", "id,version"))) await bind(0, firstReason);
   if ((await state()).status === "started") await transition("performed");
 
-  const contexts = await Promise.all([
-    browser.newContext({ baseURL, viewport: { width: 390, height: 844 }, serviceWorkers: "block" }),
-    browser.newContext({ baseURL, serviceWorkers: "block" }),
-  ]);
+  const leaderContext = await browser.newContext({ baseURL, serviceWorkers: "block" });
   try {
-    const [field, leader] = await Promise.all(contexts.map((c) => c.newPage()));
-    await Promise.all([
-      restrictPilotRequests(field, baseURL),
-      restrictPilotRequests(leader, baseURL),
-    ]);
-    await Promise.all([
-      login(field, users.fieldA, pilot.organization),
-      login(leader, users.manager, pilot.organization),
-    ]);
+    const field = page;
+    const leader = await leaderContext.newPage();
+    await restrictPilotRequests(leader, baseURL);
+    await login(leader, users.manager, pilot.organization);
     const reviewUrl =
-      "/app/projects/" + projectId + "?tab=handlinger&task=" + beforeId + "&work=submission";
+      "/app/projects/" + projectId + "?tab=handlinger&task=" + duringId + "&work=submission";
     async function workerSubmission() {
-      await field.goto("/opgaver?job=" + beforeId);
+      await field.goto("/opgaver?job=" + duringId);
       await field.getByRole("button", { name: "Gå til aflevering", exact: true }).click();
     }
     const awaitStatus = (status: string) =>
@@ -319,7 +293,7 @@ test("vandløbssagens godkendte aflevering fastholder kommunens originale foto",
         await action(
           field,
           "Aflevér til gennemgang",
-          "Førtilsynet afleveres til driftslederens gennemgang, version " + version + ".",
+          "Byggepladstilsynet afleveres til driftslederens gennemgang, version " + version + ".",
           false,
         );
         await awaitStatus("submitted");
@@ -355,7 +329,7 @@ test("vandløbssagens godkendte aflevering fastholder kommunens originale foto",
       sha256: digest,
       storagePath: external.storage_path,
       sizeBytes: image.length,
-      workOrder: { actionId: beforeId, planVersionId: plan.id },
+      workOrder: { actionId: duringId, planVersionId: plan.id },
     });
     expect(pin.capture.originalPosition.lat).toBeCloseTo(56.10083, 4);
     expect(pin.capture.originalPosition.lng).toBeCloseTo(9.40083, 4);
@@ -388,7 +362,7 @@ test("vandløbssagens godkendte aflevering fastholder kommunens originale foto",
     } finally {
       await pdf.destroy();
     }
-    expect(body).toContain("Førkontrol af beskyttelseszonen");
+    expect(body).toContain("Kontrol af beskyttelseszonen under byggearbejdet");
     expect(body.replace(/\s/g, "")).toContain(digest);
     const zipDownload = leader.waitForEvent("download");
     await leader
@@ -397,6 +371,18 @@ test("vandløbssagens godkendte aflevering fastholder kommunens originale foto",
     const zipPath = await (await zipDownload).path();
     if (!zipPath) throw new Error("Originalarkivet mangler.");
     const originalFiles = readZip(await readFile(zipPath));
+    const stored = JSON.parse(originalFiles.get("rapportversion.json")!.toString("utf8"));
+    const inputs = JSON.parse(originalFiles.get("inputversioner.json")!.toString("utf8"));
+    expect(stored.report_id).toBe(url.searchParams.get("report"));
+    expect(stored.version).toBe(Number(url.searchParams.get("version")));
+    expect(stored.content.workOrderApproval).toEqual(inputs);
+    expect(inputs).toMatchObject({
+      actionId: duringId,
+      submissionId: v2.id,
+      submissionVersion: 2,
+      reviewId: result.state.id,
+      basisHash: v2.basis_hash,
+    });
     expect([...originalFiles.values()].some((bytes) => image.equals(Buffer.from(bytes)))).toBe(
       true,
     );
@@ -404,7 +390,7 @@ test("vandløbssagens godkendte aflevering fastholder kommunens originale foto",
       "tmp/riverbank-schema/report-acceptance.json",
       JSON.stringify(
         {
-          actionId: beforeId,
+          actionId: duringId,
           returnedVersion: v1.version,
           approvedVersion: v2.version,
           reportUrl: url.href,
@@ -415,12 +401,18 @@ test("vandløbssagens godkendte aflevering fastholder kommunens originale foto",
           sha256: digest,
           bytes: image.length,
           gps: pin.capture.originalPosition,
+          planVersion: plan.version,
+          assignmentVersion: assignment.version,
+          returnLifecycleId: result.recent_reviews[1].state.id,
+          approvalLifecycleId: result.state.id,
+          firstSubmissionId: v1.id,
+          approvedSubmissionId: v2.id,
         },
         null,
         2,
       ),
     );
   } finally {
-    await Promise.all(contexts.map((c) => c.close()));
+    await leaderContext.close();
   }
 });

@@ -22,6 +22,27 @@ function setup(value = url(), configuredOrigin = origin) {
   return { client: { rpc }, rpc, sign, from, deps: { signer, origin: configuredOrigin } };
 }
 describe("exact-reference original signing", () => {
+  it("uses the authenticated Storage client when the server has no privileged key", async () => {
+    vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "");
+    vi.stubEnv("SUPABASE_URL", origin);
+    const s = setup();
+    const client = { rpc: s.rpc, storage: { from: s.from } };
+    try {
+      expect(await signWorkOrderEvidenceOriginal(client, actor, input)).toMatchObject({
+        url: url(),
+        sha256: pin().original.sha256,
+      });
+      expect(s.rpc).toHaveBeenCalledTimes(2);
+      expect(s.sign).toHaveBeenCalledWith(pin().original.storagePath, 60);
+      s.sign.mockResolvedValue({ data: null, error: { code: "42501" } });
+      await expect(signWorkOrderEvidenceOriginal(client, actor, input)).rejects.toHaveProperty(
+        "code",
+        "unavailable",
+      );
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
   it("signs only the authorized pinned original for sixty seconds and rechecks access", async () => {
     const s = setup();
     expect(await signWorkOrderEvidenceOriginal(s.client, actor, input, s.deps)).toEqual({
