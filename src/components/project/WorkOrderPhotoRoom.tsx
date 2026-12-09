@@ -257,6 +257,7 @@ export function WorkOrderPhotoRoom({
     queryKey: ["work-photo-room", actorId, actionId],
     queryFn: () => fetchPhotoRoom(actorId, actionId),
     retry: false,
+    refetchOnReconnect: "always",
   });
   return (
     <main className="mx-auto max-w-3xl space-y-4 p-4">
@@ -274,7 +275,14 @@ export function WorkOrderPhotoRoom({
         />
       )}
       {room.isPending && <p role="status">Henter opgaven…</p>}
-      {room.error && <p role="alert">{room.error.message}</p>}
+      {room.error && (
+        <div>
+          <p role="alert">{room.error.message}</p>
+          <button type="button" className={button} onClick={() => void room.refetch()}>
+            Hent fotolog igen
+          </button>
+        </div>
+      )}
       {room.data && !room.isError && <Gallery actorId={actorId} room={room.data} report={report} />}
     </main>
   );
@@ -300,6 +308,7 @@ function Gallery({
         ? fetchSeriesPhotos(actorId, room, report === "punkt")
         : { jobs: [], entries: await fetchRoomPhotos(actorId, room) },
     retry: false,
+    refetchOnReconnect: "always",
   });
   const entries = photos.isSuccess ? photos.data.entries : [];
   const hasPositions = entries.some((entry) => entry.position || entry.observed_position);

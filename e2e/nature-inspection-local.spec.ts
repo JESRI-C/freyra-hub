@@ -359,3 +359,45 @@ test("driftslederen genåbner fem originaler fra kontrolpunktets fotolog og kort
   await page.getByRole("button", { name: "Udskriv samlet fotolog" }).click();
   await expect(page.locator("html")).toHaveAttribute("data-print-requested", "yes");
 });
+
+test("byggelederen ser samme verificerede original efter offline genåbning og genforbindelse", async ({
+  browser,
+  baseURL,
+}) => {
+  const hosted = test.info().config.configFile.endsWith("playwright.nature-pilot.config.ts");
+  const { naturePilot: pilot } = hosted ? readHostedNaturePilot() : await fixture();
+  const mobile = await browser.newContext({
+    baseURL,
+    serviceWorkers: "allow",
+    viewport: { width: 390, height: 844 },
+    hasTouch: true,
+    isMobile: true,
+  });
+  try {
+    const phone = await mobile.newPage();
+    if (hosted) {
+      const origin = new URL(baseURL!).origin;
+      await restrictPilotRequests(phone, origin);
+      await verifyHostedPilotBuild(phone, origin);
+    }
+    await signIntoJob(phone, pilot.users.builder, "/opgaver?foto=" + pilot.duringId);
+    const builderOriginal = phone
+      .getByRole("figure")
+      .filter({ hasText: "Afspærring set fra byggepladsen" });
+    await expect(builderOriginal).toHaveCount(1);
+    await phone.waitForFunction(
+      async () =>
+        (await navigator.serviceWorker.getRegistration("/opgaver"))?.active?.state === "activated",
+      undefined,
+      { timeout: 125_000 },
+    );
+    await mobile.setOffline(true);
+    await phone.reload({ waitUntil: "domcontentloaded" });
+    await expect(phone.getByRole("region", { name: "Fotokladder på telefonen" })).toBeAttached();
+    await mobile.setOffline(false);
+    await expect(builderOriginal).toHaveCount(1);
+    await expect(builderOriginal.getByRole("img")).toBeVisible();
+  } finally {
+    await mobile.close();
+  }
+});

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { WorkOrderPhotoRoom } from "../WorkOrderPhotoRoom";
 import type { PhotoEntry } from "@/services/work-order-photo-room";
@@ -100,6 +100,19 @@ it("shows construction and municipal contributions, original GPS and the missing
   expect(host.textContent).toContain("55.00000, 10.00000");
   expect(host.textContent).toContain("ingen GPS-oplysninger");
   expect(host.querySelector("input[type=file]")).toBeNull();
+});
+it("reopens the scoped gallery when the room request failed before reconnection", async () => {
+  m.room.mockRejectedValueOnce(new Error("Ingen forbindelse"));
+  await open();
+  expect(host.querySelector("[role=alert]")?.textContent).toBe("Ingen forbindelse");
+  await act(async () => {
+    onlineManager.setOnline(false);
+    onlineManager.setOnline(true);
+  });
+  await flush();
+  expect(m.room).toHaveBeenLastCalledWith("user", "action");
+  expect(host.querySelector("[role=alert]")).toBeNull();
+  expect(host.querySelectorAll("figure")).toHaveLength(2);
 });
 it("prints the full log only after both originals can be decoded", async () => {
   await open();

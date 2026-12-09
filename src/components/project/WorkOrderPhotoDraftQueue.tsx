@@ -88,7 +88,10 @@ export function WorkOrderPhotoDraftQueue({
           setRows(await pendingRoomDrafts(store, actorId, actionId));
           if (completed) {
             setMessage("Billedet er verificeret og gemt på opgaven.");
-            await cache.invalidateQueries({ queryKey: ["work-photo-entries", actorId] });
+            await Promise.all([
+              cache.invalidateQueries({ queryKey: ["work-photo-room", actorId, actionId] }),
+              cache.invalidateQueries({ queryKey: ["work-photo-entries", actorId] }),
+            ]);
           }
         } finally {
           store.close();
