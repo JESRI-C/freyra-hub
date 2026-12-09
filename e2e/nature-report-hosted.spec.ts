@@ -107,6 +107,7 @@ test("vandløbssagens godkendte aflevering fastholder byggeledelsens originale f
     contributor_role: "site_manager",
     sha256: digest,
   });
+  const actualStart = new Date(Date.parse(external.registered_at) - 60_000).toISOString();
   const state = async () => (await rpc(worker, "get_work_order_review_context", scope)).state;
   const packets = async () =>
     rpc(worker, "list_work_order_submissions", {
@@ -150,7 +151,7 @@ test("vandløbssagens godkendte aflevering fastholder byggeledelsens originale f
         executionRevisionId: execution?.workspace_entry_id ?? null,
         ...(target === "started"
           ? {
-              startedAt: pilot.day + "T08:00:00Z",
+              startedAt: actualStart,
               startedSource: "Syntetisk tilsyn under arbejdet ved byggepladsen.",
             }
           : {}),
@@ -172,7 +173,7 @@ test("vandløbssagens godkendte aflevering fastholder byggeledelsens originale f
         dataBasis: "synthetic",
         workType: "other",
         stage: "performed",
-        actualDate: pilot.day,
+        actualDate: actualStart.slice(0, 10),
         actualEndDate: null,
         method: "Visuel kontrol af markeringer",
         reach: "Vestlige brink ved kontrolpunktet",
@@ -383,6 +384,8 @@ test("vandløbssagens godkendte aflevering fastholder byggeledelsens originale f
           returnedVersion: v1.version,
           approvedVersion: v2.version,
           reportUrl: url.href,
+          reportVersion: stored.version,
+          reportStatus: stored.status,
           photoId: external.id,
           photoRole: external.contributor_role,
           pdfContainsOriginalHash: true,

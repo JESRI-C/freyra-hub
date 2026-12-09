@@ -1,12 +1,58 @@
 import { expect, test, type Page } from "@playwright/test";
 import { fixture, login, type FixtureActor } from "./disposable-local-fixture";
-import { syntheticPhoto } from "./synthetic-photo";
-import sharp from "sharp";
+import { syntheticPhoto, syntheticGeotaggedUpload } from "./synthetic-photo";
 import {
   restrictPilotRequests,
   verifyHostedPilotBuild,
   readHostedNaturePilot,
 } from "./nature-pilot-hosted-fixture";
+
+async function interruptPartwayThroughUpload(page: Page, title: string) {
+  const chunkBytes = 6 * 1024 * 1024;
+  const isTus = (url: URL) => url.pathname.includes("/storage/v1/upload/resumable");
+  let interrupted = false;
+  let originalSession = "";
+  let resumedAt = 0;
+  await page.context().route(isTus, async (route) => {
+    const request = route.request();
+    const offset = Number(request.headers()["upload-offset"]);
+    if (request.method() !== "PATCH" || offset !== chunkBytes) return route.fallback();
+    if (originalSession) {
+      if (request.url() === originalSession) resumedAt = offset;
+      return route.fallback();
+    }
+    // The client has received the server offset for the first 6 MiB. Drop the
+    // next request and keep this browser offline until it has reopened its draft.
+    originalSession = request.url();
+    await page.context().setOffline(true);
+    await route.abort("internetdisconnected").catch(() => undefined);
+    interrupted = true;
+  });
+  try {
+    await page.context().setOffline(false);
+    await expect
+      .poll(() => interrupted, {
+        timeout: 60_000,
+        message: "Storage kvitterede for første uploadblok før netafbrydelsen",
+      })
+      .toBe(true);
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await expect(page.getByRole("region", { name: "Fotokladder på telefonen" })).toContainText(
+      title,
+    );
+    await page.context().setOffline(false);
+    await expect
+      .poll(() => resumedAt, {
+        timeout: 60_000,
+        message: "Telefonen genoptog samme TUS-session ved næste blok",
+      })
+      .toBe(chunkBytes);
+    console.log("QA: samme Storage-upload genoptaget efter genåbning ved byte", resumedAt);
+  } finally {
+    await page.context().setOffline(false);
+    await page.context().unroute(isTus);
+  }
+}
 
 async function signIntoJob(page: Page, account: FixtureActor, next: string) {
   await page.goto("/login?next=" + encodeURIComponent(next));
@@ -42,17 +88,7 @@ async function addPhoto(page: Page, title: string, offline = false) {
     ? {
         name: "syntetisk-geotagget-feltfoto.jpg",
         mimeType: "image/jpeg",
-        buffer: await sharp(syntheticPhoto())
-          .jpeg()
-          .withExif({
-            IFD3: {
-              GPSLatitudeRef: "N",
-              GPSLatitude: "56/1 6/1 3/1",
-              GPSLongitudeRef: "E",
-              GPSLongitude: "9/1 24/1 3/1",
-            },
-          })
-          .toBuffer(),
+        buffer: await syntheticGeotaggedUpload(),
       }
     : { name: "syntetisk-feltfoto.png", mimeType: "image/png", buffer: syntheticPhoto() };
   await page.getByLabel("Tag eller vælg billede").setInputFiles(image);
@@ -99,6 +135,7 @@ async function addPhoto(page: Page, title: string, offline = false) {
       await expect(page.getByRole("region", { name: "Fotokladder på telefonen" })).toContainText(
         title,
       );
+      await interruptPartwayThroughUpload(page, title);
     }
   } finally {
     if (offline) await page.context().setOffline(false);
@@ -262,7 +299,21 @@ test("naturtilsyn forbinder driftslederens ugeplan, mobil registrering og ekster
       await context.close();
     }
   }
-  await page.goto(room);
+});
+
+test("driftslederen genåbner fem originaler fra kontrolpunktets fotolog og kort", async ({
+  page,
+  baseURL,
+}) => {
+  const hosted = test.info().config.configFile.endsWith("playwright.nature-pilot.config.ts");
+  const { naturePilot: pilot } = hosted ? readHostedNaturePilot() : await fixture();
+  if (hosted) {
+    const origin = new URL(baseURL!).origin;
+    await restrictPilotRequests(page, origin);
+    await verifyHostedPilotBuild(page, origin);
+  }
+  await login(page, pilot.users.manager, pilot.organization);
+  await page.goto("/opgaver?foto=" + pilot.duringId);
   await page.reload();
   const gallery = page.getByRole("region", { name: "Fælles fotolog" });
   await expect(gallery.getByRole("figure")).toHaveCount(3);
@@ -282,6 +333,24 @@ test("naturtilsyn forbinder driftslederens ugeplan, mobil registrering og ekster
     "Brinken efter arbejdet",
   ])
     await expect(page.getByRole("figure").filter({ hasText: contribution })).toHaveCount(1);
+  const mappedTitle = "Afspærring set fra byggepladsen";
+  const gpsMarker = mappedTitle + " · Billedets GPS";
+  await page.getByRole("button", { name: "Vis fotokort", exact: true }).click();
+  const map = page.getByRole("region", { name: "Fotokort", exact: true });
+  await map.getByTitle(gpsMarker, { exact: true }).click();
+  await map.getByRole("button", { name: gpsMarker, exact: true }).click();
+  const original = page.getByRole("dialog", { name: mappedTitle, exact: true });
+  await expect(original.getByRole("link", { name: /Åbn i fuld størrelse/ })).toBeVisible();
+  const naturalWidth = await original
+    .getByRole("img", { name: mappedTitle, exact: true })
+    .evaluate(async (image) => {
+      const element = image as HTMLImageElement;
+      await element.decode();
+      return element.naturalWidth;
+    });
+  expect(naturalWidth).toBe(2700);
+  await page.keyboard.press("Escape");
+  await expect(original).toBeHidden();
   await page.evaluate(() => {
     window.print = () => {
       document.documentElement.dataset.printRequested = "yes";
