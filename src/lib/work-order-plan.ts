@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { FieldJobTemplateDefinitionSchema } from "./field-job-cards";
 import { CalendarDate } from "./action-execution";
+import { VisitTimeSchema } from "./work-order-visit";
 import { WorkOrderActionIdSchema, WorkOrderScopeSchema } from "./work-order-access";
 const uuid = z.string().uuid();
 const optionalText = (max: number) => z.string().trim().min(1).max(max).nullable();
@@ -135,6 +136,7 @@ export const WorkOrderPlanSchema = z
     locationNote: z.string().trim().max(2000),
     plannedStart: CalendarDate.nullable(),
     plannedEnd: CalendarDate.nullable(),
+    visitTime: VisitTimeSchema.optional(),
     estimatedHours: WorkOrderEstimatedHoursSchema.nullable().optional(),
     priority: z.enum(["high", "medium", "low"]).nullable(),
     plannedMethod: optionalText(2000),
@@ -164,6 +166,17 @@ export const WorkOrderPlanSchema = z
         code: "custom",
         path: ["plannedEnd"],
         message: "Slutdato kræver en startdato og må ikke ligge før den.",
+      });
+    if (
+      value.visitTime &&
+      (!value.plannedStart ||
+        !value.plannedEnd ||
+        (value.plannedStart === value.plannedEnd && value.visitTime.end <= value.visitTime.start))
+    )
+      ctx.addIssue({
+        code: "custom",
+        path: ["visitTime"],
+        message: "Angiv begge datoer og et sluttidspunkt efter besøgets start.",
       });
     if ((value.profile === "watercourse") !== (value.watercourse !== null))
       ctx.addIssue({

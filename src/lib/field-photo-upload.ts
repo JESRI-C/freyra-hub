@@ -55,13 +55,18 @@ export const FieldPhotoVerificationInput = z
     projectId: FieldPhotoUuid,
     uploadId: FieldPhotoUuid,
     expectedActorId: FieldPhotoUuid.optional(),
+    contribution: z.literal(true).optional(),
   })
   .strict();
 export function fieldPhotoVerificationForActor(raw: unknown, actorId: string) {
   const data = FieldPhotoVerificationInput.parse(raw);
   if (data.expectedActorId && data.expectedActorId !== actorId)
     throw new Error("Sessionen er ændret. Kontrollen kræver den oprindelige bruger.");
-  return { projectId: data.projectId, uploadId: data.uploadId };
+  return {
+    projectId: data.projectId,
+    uploadId: data.uploadId,
+    ...(data.contribution ? { contribution: data.contribution } : {}),
+  };
 }
 export const FieldPhotoUploadPayload = z
   .object({

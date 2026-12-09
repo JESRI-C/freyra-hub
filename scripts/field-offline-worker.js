@@ -1,7 +1,10 @@
 /* global __FREYRA_FIELD_PRECACHE__ */
 // Build replaces this marker with public, hashed static asset paths. No credentials or API data.
 const manifest = __FREYRA_FIELD_PRECACHE__;
-const cacheName = "freyra-field-shell-" + manifest.revision;
+const photoRoom = self.registration && new URL(self.registration.scope).pathname === "/opgaver";
+const shellPath = photoRoom ? "/opgaver" : "/felt";
+const cachePrefix = photoRoom ? "freyra-room-shell-" : "freyra-field-shell-";
+const cacheName = cachePrefix + manifest.revision;
 const allowed = new Set(manifest.assets);
 function validAsset(path, response) {
   const type = (response.headers.get("content-type") || "").toLowerCase();
@@ -21,14 +24,14 @@ self.addEventListener("install", (event) => {
   event.waitUntil(
     (async () => {
       const cache = await caches.open(cacheName);
-      const shell = await fetch(new Request("/felt", { credentials: "omit", cache: "reload" }));
+      const shell = await fetch(new Request(shellPath, { credentials: "omit", cache: "reload" }));
       if (
         !shell.ok ||
         shell.redirected ||
         !shell.headers.get("content-type")?.includes("text/html")
       )
         throw new Error("Offline shell unavailable");
-      await cache.put("/felt", shell);
+      await cache.put(shellPath, shell);
       for (let offset = 0; offset < manifest.assets.length; offset += 6) {
         await Promise.all(
           manifest.assets.slice(offset, offset + 6).map(async (path) => {
@@ -47,7 +50,7 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(
     (async () => {
       for (const key of await caches.keys())
-        if (key.startsWith("freyra-field-shell-") && key !== cacheName) await caches.delete(key);
+        if (key.startsWith(cachePrefix) && key !== cacheName) await caches.delete(key);
       await self.clients.claim();
     })(),
   );
@@ -66,7 +69,7 @@ self.addEventListener("message", (event) => {
         event.ports[0]?.postMessage({
           revision: manifest.revision,
           queueVersions: manifest.queueVersions ?? [],
-          ready: paths.has("/felt") && manifest.assets.every((path) => paths.has(path)),
+          ready: paths.has(shellPath) && manifest.assets.every((path) => paths.has(path)),
         });
       })(),
     );
@@ -74,7 +77,11 @@ self.addEventListener("message", (event) => {
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
   if (event.request.method !== "GET" || url.origin !== self.location.origin) return;
-  if (event.request.mode === "navigate" && url.pathname === "/felt") {
+  if (
+    event.request.mode === "navigate" &&
+    url.pathname === shellPath &&
+    (!photoRoom || url.searchParams.has("foto"))
+  ) {
     event.respondWith(
       (async () => {
         try {
@@ -83,7 +90,7 @@ self.addEventListener("fetch", (event) => {
         } catch {
           /* use neutral shell */
         }
-        return (await caches.open(cacheName)).match("/felt").then(
+        return (await caches.open(cacheName)).match(shellPath).then(
           (response) =>
             response ??
             new Response("Feltadgangen skal først klargøres med netforbindelse.", {

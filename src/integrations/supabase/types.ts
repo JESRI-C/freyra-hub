@@ -2285,13 +2285,14 @@ export type Database = {
           captured_action_id: string | null;
           captured_organization_id: string | null;
           captured_plan_version_id: string | null;
+          contributor_role: string | null;
           created_at: string;
           created_by: string;
           id: string;
           object_id: string | null;
           object_updated_at: string | null;
           object_version: string | null;
-          payload: Json;
+          payload: NonNullable<Json>;
           project_id: string;
           received_at: string | null;
           storage_path: string;
@@ -2300,13 +2301,14 @@ export type Database = {
           captured_action_id?: string | null;
           captured_organization_id?: string | null;
           captured_plan_version_id?: string | null;
+          contributor_role?: string | null;
           created_at?: string;
           created_by: string;
           id: string;
           object_id?: string | null;
           object_updated_at?: string | null;
           object_version?: string | null;
-          payload: Json;
+          payload: NonNullable<Json>;
           project_id: string;
           received_at?: string | null;
           storage_path: string;
@@ -2315,13 +2317,14 @@ export type Database = {
           captured_action_id?: string | null;
           captured_organization_id?: string | null;
           captured_plan_version_id?: string | null;
+          contributor_role?: string | null;
           created_at?: string;
           created_by?: string;
           id?: string;
           object_id?: string | null;
           object_updated_at?: string | null;
           object_version?: string | null;
-          payload?: Json;
+          payload?: NonNullable<Json>;
           project_id?: string;
           received_at?: string | null;
           storage_path?: string;
@@ -7014,6 +7017,44 @@ export type Database = {
           },
         ];
       };
+      work_order_timer_intervals: {
+        Row: {
+          action_id: string;
+          actor_id: string;
+          id: string;
+          organization_id: string;
+          project_id: string;
+          started_at: string;
+          stopped_at: string | null;
+        };
+        Insert: {
+          action_id: string;
+          actor_id?: string;
+          id: string;
+          organization_id: string;
+          project_id: string;
+          started_at?: string;
+          stopped_at?: string | null;
+        };
+        Update: {
+          action_id?: string;
+          actor_id?: string;
+          id?: string;
+          organization_id?: string;
+          project_id?: string;
+          started_at?: string;
+          stopped_at?: string | null;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "work_order_timer_intervals_action_id_organization_id_proje_fkey";
+            columns: ["action_id", "organization_id", "project_id"];
+            isOneToOne: false;
+            referencedRelation: "work_orders";
+            referencedColumns: ["action_id", "organization_id", "project_id"];
+          },
+        ];
+      };
       work_order_visit_results: {
         Row: {
           action_id: string;
@@ -7232,6 +7273,10 @@ export type Database = {
       };
     };
     Functions: {
+      can_verify_work_order_contribution: {
+        Args: { p_project_id: string; p_upload_id: string };
+        Returns: boolean;
+      };
       command_work_customers: {
         Args: {
           p_organization_id: string;
@@ -7241,6 +7286,58 @@ export type Database = {
           p_payload: Json;
         };
         Returns: Json;
+      };
+      get_work_order_photo_room: {
+        Args: { p_action_id: string };
+        Returns: Json;
+      };
+      list_work_order_photo_contributors: {
+        Args: { p_action_id: string };
+        Returns: {
+          contributor_role: string;
+          email: string;
+        }[];
+      };
+      list_work_order_photo_entries: {
+        Args: { p_action_id: string; p_after: string; p_limit: number };
+        Returns: {
+          captured_at: string;
+          contributor_id: string;
+          contributor_name: string;
+          contributor_role: string;
+          id: string;
+          note: string;
+          observed_position: Json;
+          position: Json;
+          position_note: string;
+          registered_at: string;
+          sha256: string;
+          storage_path: string;
+          title: string;
+        }[];
+      };
+      list_work_order_photo_rooms: {
+        Args: Record<PropertyKey, never>;
+        Returns: {
+          action_id: string;
+          contributor_role: string;
+          organization_id: string;
+          project_id: string;
+          project_name: string;
+          title: string;
+        }[];
+      };
+      list_work_order_photo_series: {
+        Args: { p_action_id: string; p_same_checkpoint: boolean };
+        Returns: {
+          action_id: string;
+          checkpoint: string;
+          phase: string;
+          project_id: string;
+          submission_id: string;
+          submission_version: number;
+          title: string;
+        }[];
       };
       query_work_customers: {
         Args: {
@@ -7279,22 +7376,19 @@ export type Database = {
         Returns: string;
       };
       begin_field_photo_upload: {
-        Args: {
-          p_payload: Json;
-          p_project_id: string;
-          p_upload_id: string;
-        };
+        Args: { p_payload: Json; p_project_id: string; p_upload_id: string };
         Returns: {
           captured_action_id: string | null;
           captured_organization_id: string | null;
           captured_plan_version_id: string | null;
+          contributor_role: string | null;
           created_at: string;
           created_by: string;
           id: string;
           object_id: string | null;
           object_updated_at: string | null;
           object_version: string | null;
-          payload: Json;
+          payload: NonNullable<Json>;
           project_id: string;
           received_at: string | null;
           storage_path: string;
@@ -7626,21 +7720,19 @@ export type Database = {
         Returns: undefined;
       };
       finalize_field_photo_upload: {
-        Args: {
-          p_project_id: string;
-          p_upload_id: string;
-        };
+        Args: { p_project_id: string; p_upload_id: string };
         Returns: {
           captured_action_id: string | null;
           captured_organization_id: string | null;
           captured_plan_version_id: string | null;
+          contributor_role: string | null;
           created_at: string;
           created_by: string;
           id: string;
           object_id: string | null;
           object_updated_at: string | null;
           object_version: string | null;
-          payload: Json;
+          payload: NonNullable<Json>;
           project_id: string;
           received_at: string | null;
           storage_path: string;
@@ -9340,6 +9432,23 @@ export type Database = {
         };
         Returns: Json;
       };
+      schedule_work_order_visit: {
+        Args: {
+          p_action_id: string;
+          p_assignment_id: string;
+          p_end_day: string;
+          p_organization_id: string;
+          p_person_id: string;
+          p_plan_id: string;
+          p_project_id: string;
+          p_reason: string;
+          p_request_id: string;
+          p_seen_plan_ids: string[];
+          p_start_day: string;
+          p_visit_time: Json;
+        };
+        Returns: string;
+      };
       search_my_work_orders: {
         Args: {
           p_after_action_id: string;
@@ -9359,6 +9468,14 @@ export type Database = {
         };
         Returns: Json;
       };
+      set_work_order_photo_checkpoint: {
+        Args: { p_action_id: string; p_checkpoint: string; p_phase: string };
+        Returns: undefined;
+      };
+      set_work_order_photo_contributor: {
+        Args: { p_action_id: string; p_email: string; p_role: string };
+        Returns: undefined;
+      };
       shift_work_order_series: {
         Args: {
           p_days: number;
@@ -9371,6 +9488,18 @@ export type Database = {
           p_series_id: string;
         };
         Returns: number;
+      };
+      work_order_visit_conflicts: {
+        Args: {
+          p_action_id: string;
+          p_end_day: string;
+          p_organization_id: string;
+          p_person_id: string;
+          p_project_id: string;
+          p_start_day: string;
+          p_visit_time: Json;
+        };
+        Returns: Json;
       };
       workflow_report_contract_version: {
         Args: never;

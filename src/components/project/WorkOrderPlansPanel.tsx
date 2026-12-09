@@ -369,6 +369,7 @@ function PlanWorkspace({
         responsibleId: null,
         plannedStart: suggestedStart ?? null,
         plannedEnd: null,
+        visitTime: undefined,
       };
       const canPrefill =
         suggestion &&
@@ -595,6 +596,16 @@ function PlanWorkspace({
           onChange={(e) => set("plannedEnd", e.target.value || null)}
         />
       </label>
+      {draft.visitTime && (
+        <div className="space-y-2 text-sm sm:col-span-2">
+          <p>
+            Besøg fra kl. {draft.visitTime.start} til kl. {draft.visitTime.end}.
+          </p>
+          <button type="button" className={button} onClick={() => set("visitTime", undefined)}>
+            Fjern klokkeslæt
+          </button>
+        </div>
+      )}
       {checkOverlap && (overlappingCount > 0 || schedule.isError) && (
         <div className="space-y-2 rounded-lg border p-3 text-sm sm:col-span-2">
           <p role="status">

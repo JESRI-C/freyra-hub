@@ -282,6 +282,12 @@ export function WorkOrderSubmissionPanel({
     >
       <header>
         <h3 className="text-lg font-semibold">Afleveringsgrundlag</h3>
+        <a
+          className="inline-block py-2 text-sm underline"
+          href={"/opgaver?foto=" + encodeURIComponent(actionId) + "&rapport=punkt"}
+        >
+          Åbn kontrolpunktets samlede fotodokumentation
+        </a>
         <p className="mt-2 text-sm leading-6 text-muted-foreground">
           {selectedVersion
             ? `Du ser den gemte afleveringsversion ${selectedVersion}. Vis alle afleveringsversioner for at arbejde videre med opgaven.`

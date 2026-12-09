@@ -9,7 +9,7 @@ const source = readFileSync(
   "utf8",
 );
 const assets = ["/assets/field-abcd.js", "/assets/app-abcd.css", "/fonts/local.woff2"];
-function harness(badAsset = false) {
+function harness(badAsset = false, shellPath = "/felt") {
   const handlers = new Map<string, (event: Record<string, unknown>) => void>();
   const cacheMaps = new Map<string, Map<string, Response>>();
   const absolute = (value: string | Request) =>
@@ -32,7 +32,7 @@ function harness(badAsset = false) {
   const fetch = vi.fn(async (req: Request) => {
     const path = new URL(req.url).pathname;
     const type =
-      path === "/felt" || (badAsset && path.endsWith(".js"))
+      path === shellPath || (badAsset && path.endsWith(".js"))
         ? "text/html"
         : path.endsWith(".js")
           ? "text/javascript"
@@ -40,7 +40,7 @@ function harness(badAsset = false) {
             ? "text/css"
             : "font/woff2";
     return new Response(
-      path === "/felt" ? "<html>Neutral field shell</html>" : "public static bytes",
+      path === shellPath ? "<html>Neutral field shell</html>" : "public static bytes",
       { headers: { "content-type": type } },
     );
   });
@@ -63,6 +63,7 @@ function harness(badAsset = false) {
       fetch,
       caches,
       self: {
+        registration: { scope: origin + shellPath },
         location: { origin },
         clients: { claim },
         skipWaiting,
@@ -124,6 +125,23 @@ describe("field shell cache", () => {
     const status = vi.fn();
     await h.dispatch("message", { data: "FIELD_OFFLINE_STATUS", ports: [{ postMessage: status }] });
     expect(status).toHaveBeenCalledWith({ revision: "test", ready: true, queueVersions: [1, 2] });
+  });
+  it("reopens the shared photo route offline using only its public shell", async () => {
+    const h = harness(false, "/opgaver");
+    await h.dispatch("install");
+    expect(
+      h.fetch.mock.calls.every(([req]) => req.credentials === "omit" && !req.url.includes("?")),
+    ).toBe(true);
+    h.fetch.mockRejectedValue(new TypeError("offline"));
+    const response = (await h.dispatch("fetch", {
+      request: { method: "GET", mode: "navigate", url: origin + "/opgaver?foto=synthetic" },
+    })) as Response;
+    expect(await response.text()).toContain("Neutral field shell");
+    expect(
+      await h.dispatch("fetch", {
+        request: { method: "GET", mode: "navigate", url: origin + "/opgaver?job=private" },
+      }),
+    ).toBeUndefined();
   });
   it("never intercepts APIs, storage links, mutations or foreign origins", async () => {
     const h = harness();

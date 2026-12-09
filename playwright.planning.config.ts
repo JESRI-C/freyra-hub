@@ -6,6 +6,7 @@ export default defineConfig({
     "customer-pages-local.spec.ts",
     "customers-local.spec.ts",
     "planning-local.spec.ts",
+    "nature-inspection-local.spec.ts",
     "workflow-local.spec.ts",
   ],
   fullyParallel: false,

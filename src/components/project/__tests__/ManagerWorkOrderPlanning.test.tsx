@@ -85,6 +85,7 @@ it("opens the exact project's plan and preserves an unsaved draft when closing t
   await act(async () =>
     root.render(
       <ManagerWorkOrderPlanning
+        actorId={id(6)}
         items={[task]}
         day="2026-11-23"
         onDayChange={vi.fn()}

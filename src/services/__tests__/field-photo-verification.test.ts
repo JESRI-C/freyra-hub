@@ -96,6 +96,34 @@ describe("durable verification requests", () => {
     );
     expect(d.rpc).not.toHaveBeenCalled();
   });
+  it("uses only the authenticated upload-specific grant for a municipal contribution", async () => {
+    const d = deps();
+    const caller = {
+      ...requestClient(),
+      rpc: vi.fn().mockResolvedValue({ data: true, error: null }),
+    };
+    expect(
+      await executeVerifyFieldPhoto({ ...input, contribution: true }, actorId, caller, d),
+    ).toEqual(verified);
+    expect(caller.rpc).toHaveBeenCalledWith("can_verify_work_order_contribution", {
+      p_project_id: projectId,
+      p_upload_id: uploadId,
+    });
+    expect(d.authorize).not.toHaveBeenCalled();
+    expect(d.hash).toHaveBeenCalledWith(caller, expect.objectContaining({ id: uploadId }));
+  });
+  it("refuses a revoked grant before loading the private writer", async () => {
+    const d = deps();
+    const caller = {
+      ...requestClient(),
+      rpc: vi.fn().mockResolvedValue({ data: false, error: null }),
+    };
+    await expect(
+      executeVerifyFieldPhoto({ ...input, contribution: true }, actorId, caller, d),
+    ).rejects.toThrow("fotoadgang");
+    expect(d.rpc).not.toHaveBeenCalled();
+    expect(d.hash).not.toHaveBeenCalled();
+  });
   it("recovers the same existing receipt without downloading again", async () => {
     const d = deps();
     d.rpc.mockReset().mockResolvedValue({
