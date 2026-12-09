@@ -326,6 +326,19 @@ function StatusPanel({
       await Promise.all([
         cache.invalidateQueries({ queryKey: contextKey }),
         cache.invalidateQueries({ queryKey: logKey }),
+        ...(draft.kind === "status"
+          ? [
+              cache.invalidateQueries({
+                queryKey: [
+                  "work-order-submission",
+                  actorId,
+                  scope.organizationId,
+                  scope.projectId,
+                  scope.actionId,
+                ],
+              }),
+            ]
+          : []),
         cache.invalidateQueries({ queryKey: ["field-job-schedule", actorId] }),
         cache.invalidateQueries({ queryKey: ["field-job-actions", actorId] }),
         cache.invalidateQueries({ queryKey: ["work-order-prerequisite", actorId] }),

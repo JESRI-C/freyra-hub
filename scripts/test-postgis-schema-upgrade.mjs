@@ -94,6 +94,22 @@ async function dump(label, kind) {
 const schemaBefore = await dump("schema-before", "schema");
 const dataBefore = await dump("data-before", "data");
 const checkLegacy = "--command=SELECT postgis_upgrade_acceptance.assert_legacy();";
+const dropGeometryIndexes = `
+  DROP INDEX public.idx_geo_features_geom, public.idx_geo_obs_geom, public.idx_project_areas_geom;
+`;
+const restoreGeometryIndexes = `
+  CREATE INDEX idx_geo_features_geom ON public.geo_features USING gist (geom) WHERE (geom IS NOT NULL);
+  CREATE INDEX idx_geo_obs_geom ON public.geo_observations USING gist (geom) WHERE (geom IS NOT NULL);
+  CREATE INDEX idx_project_areas_geom ON public.project_areas USING gist (geom) WHERE (geom IS NOT NULL);
+`;
+await run(
+  "missing-stage-indexes-refused",
+  "psql",
+  psql,
+  "BEGIN;\n" + dropGeometryIndexes + migration + "\nROLLBACK;\n",
+  "Unexpected geometry index in geo_features",
+);
+await run("after-index-refusal", "psql", [...psql, checkLegacy]);
 await run(
   "exposed-schema-refused",
   "psql",
@@ -124,7 +140,12 @@ await run(
 await run("after-reference-refusal", "psql", [...psql, checkLegacy]);
 await run("rollback", "psql", [...psql], "BEGIN;\n" + migration + "\nROLLBACK;\n");
 await run("after-rollback", "psql", [...psql, checkLegacy]);
-await run("upgrade", "psql", [...psql, "--single-transaction", "--file=" + migrationFile]);
+await run(
+  "upgrade-after-stage-index-repair",
+  "psql",
+  psql,
+  "BEGIN;\n" + dropGeometryIndexes + restoreGeometryIndexes + migration + "\nCOMMIT;\n",
+);
 await run("idempotent-replay", "psql", [
   ...psql,
   "--single-transaction",
@@ -212,6 +233,8 @@ await writeFile(
       migrationSha256: sha256(migration.replaceAll("\r\n", "\n")),
       schemaSha256: sha256(schemaAfter),
       dataSha256: sha256(dataAfter),
+      refusedMissingGeometryIndexes: true,
+      upgradedAfterRestoringGeometryIndexes: true,
       refusedExposedSchema: true,
       refusedUnknownDependency: true,
       refusedChangedStandardReference: true,
