@@ -49,13 +49,15 @@ export async function checkFieldOfflineShell(): Promise<boolean> {
   const registration = await navigator.serviceWorker.getRegistration("/felt");
   return workerReady(registration?.active ?? null);
 }
-export async function prepareFieldOfflineShell(): Promise<void> {
+export async function prepareFieldOfflineShell(
+  scope: "/felt" | "/opgaver" = "/felt",
+): Promise<void> {
   if (!navigator.serviceWorker || !window.isSecureContext)
     throw new Error(
       "Denne browser kan ikke åbne feltdelen uden net. Brug en opdateret browser over HTTPS.",
     );
   const registration = await navigator.serviceWorker.register("/field-sw.js", {
-    scope: "/felt",
+    scope,
     updateViaCache: "none",
   });
   await registration.update();

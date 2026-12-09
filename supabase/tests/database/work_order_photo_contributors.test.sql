@@ -56,7 +56,7 @@ RESET ROLE;
 SET LOCAL ROLE authenticated;
 SELECT set_config('request.jwt.claim.sub',pg_temp.key(3)::text,true);
 SELECT is((SELECT contributor_role FROM public.list_work_order_photo_entries(pg_temp.key(30),NULL,100)),'municipality','supervisor sees original municipal provenance');
-SELECT is((SELECT position->>'lat' FROM public.list_work_order_photo_entries(pg_temp.key(30),NULL,100)),'55','gallery retains camera GPS');
+SELECT is((SELECT e."position"->>'lat' FROM public.list_work_order_photo_entries(pg_temp.key(30),NULL,100)e),'55','gallery retains camera GPS');
 SELECT is((SELECT count(*) FROM storage.objects WHERE id=pg_temp.key(60)),1::bigint,'second contributor can open verified original');
 SELECT set_config('request.jwt.claim.sub',pg_temp.key(1)::text,true);
 SELECT is((SELECT count(*) FROM public.list_work_order_evidence_sources(pg_temp.key(30),pg_temp.key(10),pg_temp.key(20),'task_photo',NULL,20)),1::bigint,'manager can select external original for existing evidence and report flow');

@@ -598,7 +598,9 @@ function PlanWorkspace({
       </label>
       {draft.visitTime && (
         <div className="space-y-2 text-sm sm:col-span-2">
-          <p>Besøg fra kl. {draft.visitTime.start} til kl. {draft.visitTime.end}.</p>
+          <p>
+            Besøg fra kl. {draft.visitTime.start} til kl. {draft.visitTime.end}.
+          </p>
           <button type="button" className={button} onClick={() => set("visitTime", undefined)}>
             Fjern klokkeslæt
           </button>

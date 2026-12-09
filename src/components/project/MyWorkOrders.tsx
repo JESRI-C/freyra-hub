@@ -162,7 +162,19 @@ export function MyWorkOrders({
   scannedEquipmentId?: string;
   completionIntent?: boolean;
 } = {}) {
-  const { user, loading, authError } = useAuth();
+  const { user, session, loading, authError } = useAuth();
+  // The room authenticates every server read/write itself. A cached session can
+  // reopen just this actor's local drafts while the organization list is offline.
+  if (photoActionId && session?.user.id) {
+    return (
+      <WorkOrderPhotoRoom
+        key={[session.user.id, photoActionId, photoReport].join(":")}
+        actorId={session.user.id}
+        actionId={photoActionId}
+        report={photoReport}
+      />
+    );
+  }
   if (loading)
     return (
       <p role="status" className="p-4">
@@ -182,14 +194,18 @@ export function MyWorkOrders({
         <Link
           to="/login"
           search={{
-            next: photoActionId ? "/opgaver?foto=" + encodeURIComponent(photoActionId) + (photoReport ? "&rapport="+photoReport : "") : linkedActionId
-              ? "/opgaver?job=" +
-                encodeURIComponent(linkedActionId) +
-                (completionIntent ? "&mode=finish" : "") +
-                (linkedBookingId ? "&booking=" + encodeURIComponent(linkedBookingId) : "")
-              : scannedEquipmentId
-                ? "/opgaver?equipment=" + encodeURIComponent(scannedEquipmentId)
-                : "/opgaver",
+            next: photoActionId
+              ? "/opgaver?foto=" +
+                encodeURIComponent(photoActionId) +
+                (photoReport ? "&rapport=" + photoReport : "")
+              : linkedActionId
+                ? "/opgaver?job=" +
+                  encodeURIComponent(linkedActionId) +
+                  (completionIntent ? "&mode=finish" : "") +
+                  (linkedBookingId ? "&booking=" + encodeURIComponent(linkedBookingId) : "")
+                : scannedEquipmentId
+                  ? "/opgaver?equipment=" + encodeURIComponent(scannedEquipmentId)
+                  : "/opgaver",
           }}
           className={button}
         >
@@ -197,7 +213,15 @@ export function MyWorkOrders({
         </Link>
       </main>
     );
-  if (photoActionId) return <WorkOrderPhotoRoom key={[user.id,photoActionId,photoReport].join(":")} actorId={user.id} actionId={photoActionId} report={photoReport}/>;
+  if (photoActionId)
+    return (
+      <WorkOrderPhotoRoom
+        key={[user.id, photoActionId, photoReport].join(":")}
+        actorId={user.id}
+        actionId={photoActionId}
+        report={photoReport}
+      />
+    );
   if (linkedActionId) {
     return (
       <LinkedMyWorkOrder
@@ -365,7 +389,7 @@ function MyTasks({ actorId }: { actorId: string }) {
           {tasks.isFetching ? "Henter…" : "Opdater opgaver"}
         </button>
       </header>
-      {!activeTaskId && <PhotoInvitationList actorId={actorId}/>}
+      {!activeTaskId && <PhotoInvitationList actorId={actorId} />}
       {!activeTaskId && <WorkspaceGuide {...programPageGuide("/opgaver")!} />}
       {!activeTaskId && (
         <div role="group" aria-label="Visning af mine opgaver" className="flex gap-2">
@@ -676,7 +700,15 @@ function TaskCard({
   return (
     <article className="min-w-0 space-y-3 rounded-2xl border bg-card p-4">
       <h2 className="text-lg font-semibold">{task.plan.title}</h2>
-      {active && <Link to="/opgaver" search={{foto:task.action_id}} className="inline-block py-2 underline">Fælles fotodokumentation</Link>}
+      {active && (
+        <Link
+          to="/opgaver"
+          search={{ foto: task.action_id }}
+          className="inline-block py-2 underline"
+        >
+          Fælles fotodokumentation
+        </Link>
+      )}
       <p className="text-sm font-medium">
         {task.task_status ? workOrderStatusLabels[task.task_status] : "Status ikke oplyst"}
         {` · Arbejdsgrundlag version ${task.plan_version}`}
@@ -696,7 +728,13 @@ function TaskCard({
           <dt className="font-medium">
             {task.plan.plannedEnd ? "Planlagt periode" : "Planlagt start"}
           </dt>
-          <dd>{scheduleLabel({ start: task.plan.plannedStart, end: task.plan.plannedEnd, visitTime: task.plan.visitTime })}</dd>
+          <dd>
+            {scheduleLabel({
+              start: task.plan.plannedStart,
+              end: task.plan.plannedEnd,
+              visitTime: task.plan.visitTime,
+            })}
+          </dd>
         </div>
         {task.plan.locationNote && (
           <div>

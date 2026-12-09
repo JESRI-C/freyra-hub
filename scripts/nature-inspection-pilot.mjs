@@ -85,20 +85,18 @@ export async function seedNatureInspectionPilot({
   const siteId = ids.siteId ?? key("site");
   const siteName = "Kontrolpunkt ved vandløbets beskyttelseszone";
   await checked(
-    admin
-      .from("sites")
-      .upsert(
-        {
-          id: siteId,
-          project_id: projectId,
-          name: siteName,
-          status: "active",
-          centroid_lng: 9.4,
-          centroid_lat: 56.1,
-          geometry_geojson: { type: "Point", coordinates: [9.4, 56.1] },
-        },
-        { onConflict: "id", ignoreDuplicates: true },
-      ),
+    admin.from("sites").upsert(
+      {
+        id: siteId,
+        project_id: projectId,
+        name: siteName,
+        status: "active",
+        centroid_lng: 9.4,
+        centroid_lat: 56.1,
+        geometry_geojson: { type: "Point", coordinates: [9.4, 56.1] },
+      },
+      { onConflict: "id", ignoreDuplicates: true },
+    ),
     "opret fælles kontrolpunkt",
   );
   const beforeId = ids.beforeId ?? key("before"),

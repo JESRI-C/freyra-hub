@@ -403,25 +403,52 @@ for (const index of [0, 1, 4, 5]) {
 await actor.auth.signOut();
 const pilotUsers = {};
 for (const [role, name] of Object.entries({
-  manager: "Pilot Driftsleder", fieldA: "Pilot Medarbejder A", fieldB: "Pilot Medarbejder B",
-  builder: "Pilot Byggeleder", municipality: "Pilot Kommune",
-})) pilotUsers[role] = await user(name);
-const pilotOrganizationId = randomUUID(), pilotProjectId = randomUUID();
-const pilotOrganization = "Syntetisk naturtilsyn", pilotProjectName = "Byggeplads ved vandløb";
-await checked(await admin.from("organizations").insert({
-  id:pilotOrganizationId,name:pilotOrganization,type:"test",
-}), "create isolated nature pilot organization");
-await checked(await admin.from("projects").insert({
-  id:pilotProjectId,organization_id:pilotOrganizationId,name:pilotProjectName,
-  slug:"pilot-"+pilotProjectId,project_type:"nature_restoration",status:"planning",
-}),"create nature pilot case");
-await checked(await actor.auth.signInWithPassword({
-  email:pilotUsers.manager.email,password:pilotUsers.manager.password,
-}),"authenticate nature pilot manager");
+  manager: "Pilot Driftsleder",
+  fieldA: "Pilot Medarbejder A",
+  fieldB: "Pilot Medarbejder B",
+  builder: "Pilot Byggeleder",
+  municipality: "Pilot Kommune",
+}))
+  pilotUsers[role] = await user(name);
+const pilotOrganizationId = randomUUID(),
+  pilotProjectId = randomUUID();
+const pilotOrganization = "Syntetisk naturtilsyn",
+  pilotProjectName = "Byggeplads ved vandløb";
+await checked(
+  await admin.from("organizations").insert({
+    id: pilotOrganizationId,
+    name: pilotOrganization,
+    type: "test",
+  }),
+  "create isolated nature pilot organization",
+);
+await checked(
+  await admin.from("projects").insert({
+    id: pilotProjectId,
+    organization_id: pilotOrganizationId,
+    name: pilotProjectName,
+    slug: "pilot-" + pilotProjectId,
+    project_type: "nature_restoration",
+    status: "planning",
+  }),
+  "create nature pilot case",
+);
+await checked(
+  await actor.auth.signInWithPassword({
+    email: pilotUsers.manager.email,
+    password: pilotUsers.manager.password,
+  }),
+  "authenticate nature pilot manager",
+);
 const pilot = await seedNatureInspectionPilot({
-  admin,managerClient:actor,organizationId:pilotOrganizationId,projectId:pilotProjectId,
-  users:Object.fromEntries(Object.entries(pilotUsers).map(([role,account]) => [role,account.id])),
-  day:"2026-12-09",
+  admin,
+  managerClient: actor,
+  organizationId: pilotOrganizationId,
+  projectId: pilotProjectId,
+  users: Object.fromEntries(
+    Object.entries(pilotUsers).map(([role, account]) => [role, account.id]),
+  ),
+  day: "2026-12-09",
 });
 await actor.auth.signOut();
 await writeFile(
@@ -434,7 +461,12 @@ await writeFile(
     collections,
     startActionId: actionIds[4],
     workflow,
-    naturePilot:{...pilot, users:pilotUsers, organization:pilotOrganization, projectName:pilotProjectName},
+    naturePilot: {
+      ...pilot,
+      users: pilotUsers,
+      organization: pilotOrganization,
+      projectName: pilotProjectName,
+    },
     api: { url: local.API_URL, anonKey: local.ANON_KEY },
   }),
   { mode: 0o600 },

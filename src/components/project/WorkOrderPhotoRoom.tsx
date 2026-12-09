@@ -2,6 +2,7 @@ import { useRef, useState, type FormEvent } from "react";
 import { Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { MAX_FIELD_PHOTO_BYTES } from "@/lib/field-photo-upload";
+import { WorkOrderPhotoDraftQueue, roomDraftSavedEvent } from "./WorkOrderPhotoDraftQueue";
 import type { PhotoPoint } from "@/lib/field-photo-position";
 import {
   contributorLabels,
@@ -262,6 +263,13 @@ export function WorkOrderPhotoRoom({
       <h1 className="text-2xl font-semibold">
         {report ? "Samlet fotodokumentation" : "Fælles fotodokumentation"}
       </h1>
+      {!report && (
+        <WorkOrderPhotoDraftQueue
+          key={actorId + ":" + actionId}
+          actorId={actorId}
+          actionId={actionId}
+        />
+      )}
       {room.isPending && <p role="status">Henter opgaven…</p>}
       {room.error && <p role="alert">{room.error.message}</p>}
       {room.data && !room.isError && <Gallery actorId={actorId} room={room.data} report={report} />}
@@ -350,9 +358,7 @@ function Gallery({
       {report && photos.isSuccess && (
         <PhaseOverview jobs={photos.data.jobs} photos={photos.data.entries} />
       )}
-      {!report && room.canUpload && (
-        <Capture actorId={actorId} room={room} onSaved={() => void photos.refetch()} />
-      )}
+      {!report && room.canUpload && <Capture actorId={actorId} room={room} />}
       <section ref={gallery} className="space-y-3" aria-label="Fælles fotolog">
         <div className="flex flex-wrap items-center gap-3">
           <h2 className="font-semibold">Fotolog</h2>
@@ -492,15 +498,7 @@ function Photo({ actorId, photo }: { actorId: string; photo: SeriesPhoto }) {
   );
 }
 
-function Capture({
-  actorId,
-  room,
-  onSaved,
-}: {
-  actorId: string;
-  room: PhotoRoom;
-  onSaved: () => void;
-}) {
+function Capture({ actorId, room }: { actorId: string; room: PhotoRoom }) {
   const [file, setFile] = useState<File | null>(null),
     [title, setTitle] = useState(""),
     [note, setNote] = useState("");
@@ -508,13 +506,10 @@ function Capture({
     [busy, setBusy] = useState(false),
     [locating, setLocating] = useState(false);
   const [error, setError] = useState(""),
-    [message, setMessage] = useState(""),
-    [percent, setPercent] = useState(0);
-  const id = useRef(crypto.randomUUID()),
-    lock = useRef(false),
+    [message, setMessage] = useState("");
+  const lock = useRef(false),
     input = useRef<HTMLInputElement>(null);
   function changed() {
-    id.current = crypto.randomUUID();
     setMessage("");
     setError("");
   }
@@ -547,46 +542,18 @@ function Capture({
     }
     lock.current = true;
     setBusy(true);
-    setPercent(0);
     setError("");
     setMessage("");
     try {
-      const { prepareOfflinePhoto } = await import("@/services/field-offline-service");
-      const { uploadFieldPhoto } = await import("@/services/field-photo-upload-service");
-      const prepared = await prepareOfflinePhoto(
-        actorId,
-        room.projectId,
-        file,
-        title.trim(),
-        note,
-        {
-          schema: "freyra.field-photo-work-order/v1",
-          organizationId: room.organizationId,
-          actionId: room.actionId,
-          planVersionId: room.planId,
-        },
-      );
-      if (position) {
-        prepared.payload.capture.initialPosition = position;
-        prepared.payload.capture.correctionReason = "Telefonens position ved registrering";
-      }
-      await uploadFieldPhoto({
-        projectId: room.projectId,
-        uploadId: id.current,
-        file,
-        payload: prepared.payload,
-        expectedActorId: actorId,
-        ...(room.scopedContributor ? { contribution: true as const } : {}),
-        onProgress: setPercent,
-      });
-      setMessage("Billedet er verificeret og gemt på opgaven.");
+      const { saveRoomDraft } = await import("@/services/work-order-photo-drafts");
+      await saveRoomDraft(actorId, room, file, title.trim(), note, position);
+      setMessage("Originalen er gemt på telefonen.");
       setFile(null);
       setTitle("");
       setNote("");
       setPosition(null);
       if (input.current) input.current.value = "";
-      id.current = crypto.randomUUID();
-      onSaved();
+      window.dispatchEvent(new Event(roomDraftSavedEvent));
     } catch (e) {
       setError(e instanceof Error ? e.message : "Billedet kunne ikke gemmes. Prøv igen.");
     } finally {
@@ -646,7 +613,7 @@ function Capture({
           Gem foto på opgaven
         </button>
       </fieldset>
-      {busy && <p role="status">Gemmer og kontrollerer originalen… {percent}%</p>}
+      {busy && <p role="status">Gemmer originalen på telefonen…</p>}
       {message && <p role="status">{message}</p>}
       {error && <p role="alert">{error}</p>}
     </form>

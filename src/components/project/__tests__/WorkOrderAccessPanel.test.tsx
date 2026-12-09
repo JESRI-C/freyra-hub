@@ -60,12 +60,24 @@ async function render(members = [member(person)]) {
   await flush();
 }
 async function click(text: string) {
+  await vi.waitFor(async () => {
+    await flush();
+    expect([...host.querySelectorAll("button")].some((el) => el.textContent === text)).toBe(true);
+  });
   const el = [...host.querySelectorAll("button")].find((el) => el.textContent === text);
   expect(el).toBeTruthy();
   await act(async () => el!.click());
   await flush();
 }
 async function choose(value: string) {
+  await vi.waitFor(async () => {
+    await flush();
+    expect(
+      [...host.querySelectorAll("select option")].some(
+        (option) => (option as HTMLOptionElement).value === value,
+      ),
+    ).toBe(true);
+  });
   await act(async () => {
     const select = host.querySelector("select")!;
     select.value = value;

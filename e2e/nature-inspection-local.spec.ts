@@ -1,7 +1,12 @@
 import { expect, test, type Page } from "@playwright/test";
 import { fixture, login, type FixtureActor } from "./disposable-local-fixture";
 import { syntheticPhoto } from "./synthetic-photo";
-import { naturePilotApi, readHostedNaturePilot } from "./nature-pilot-hosted-fixture";
+import sharp from "sharp";
+import {
+  restrictPilotRequests,
+  verifyHostedPilotBuild,
+  readHostedNaturePilot,
+} from "./nature-pilot-hosted-fixture";
 
 async function signIntoJob(page: Page, account: FixtureActor, next: string) {
   await page.goto("/login?next=" + encodeURIComponent(next));
@@ -10,24 +15,77 @@ async function signIntoJob(page: Page, account: FixtureActor, next: string) {
   await page.getByRole("button", { name: "Log ind", exact: true }).click();
   await expect(page).toHaveURL((url) => url.pathname + url.search === next);
 }
-async function addPhoto(page: Page, title: string) {
-  await page.getByLabel("Tag eller vælg billede").setInputFiles({
-    name: "syntetisk-feltfoto.png",
-    mimeType: "image/png",
-    buffer: syntheticPhoto(),
-  });
+async function addPhoto(page: Page, title: string, offline = false) {
+  const entry = page
+    .getByRole("figure")
+    .filter({ has: page.getByRole("heading", { name: title, exact: true }) });
+  const gallery = page.getByRole("region", { name: "Fælles fotolog" });
+  await expect(
+    gallery
+      .getByRole("figure")
+      .first()
+      .or(gallery.getByText("Der er endnu ingen synlige, verificerede billeder.")),
+  ).toBeVisible();
+  // Recover a QA run interrupted after a confirmed upload without duplicating its original.
+  if (await entry.count()) {
+    await expect(entry.getByRole("img", { name: title })).toBeVisible();
+    return;
+  }
+  const image = offline
+    ? {
+        name: "syntetisk-geotagget-feltfoto.jpg",
+        mimeType: "image/jpeg",
+        buffer: await sharp(syntheticPhoto())
+          .jpeg()
+          .withExif({
+            IFD3: {
+              GPSLatitudeRef: "N",
+              GPSLatitude: "56/1 6/1 3/1",
+              GPSLongitudeRef: "E",
+              GPSLongitude: "9/1 24/1 3/1",
+            },
+          })
+          .toBuffer(),
+      }
+    : { name: "syntetisk-feltfoto.png", mimeType: "image/png", buffer: syntheticPhoto() };
+  await page.getByLabel("Tag eller vælg billede").setInputFiles(image);
   await page.getByLabel("Hvad viser billedet?").fill(title);
   await page.getByLabel("Bemærkning").fill("Syntetisk fotoprøve fra kontrolpunktet.");
   await page.getByRole("button", { name: "Brug telefonens position som observationssted" }).click();
   await expect(
     page.getByText("Observationssted: 56.10000, 9.40000", { exact: true }),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Gem foto på opgaven" }).click();
+  if (offline) {
+    await page.waitForFunction(
+      async () =>
+        (await navigator.serviceWorker.getRegistration("/opgaver"))?.active?.state === "activated",
+      undefined,
+      { timeout: 125_000 },
+    );
+    await page.context().setOffline(true);
+  }
+  try {
+    await page.getByRole("button", { name: "Gem foto på opgaven" }).click();
+    if (offline) {
+      await expect(page.getByRole("region", { name: "Fotokladder på telefonen" })).toContainText(
+        title,
+      );
+      await expect(entry).toHaveCount(0);
+      await expect(
+        page.getByText("Opgaven kan genåbnes uden net på denne telefon.", { exact: true }),
+      ).toBeVisible();
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await expect(page.getByRole("region", { name: "Fotokladder på telefonen" })).toContainText(
+        title,
+      );
+    }
+  } finally {
+    if (offline) await page.context().setOffline(false);
+  }
   await expect(page.getByText("Billedet er verificeret og gemt på opgaven.")).toBeVisible();
-  const entry = page
-    .getByRole("figure")
-    .filter({ has: page.getByRole("heading", { name: title, exact: true }) });
-  await expect(entry).toContainText("Billedet har ingen GPS-oplysninger.");
+  await expect(entry).toContainText(
+    offline ? "Billedets GPS: 56.10083, 9.40083" : "Billedet har ingen GPS-oplysninger.",
+  );
   await expect(entry).toContainText("Observationssted: 56.10000, 9.40000");
   await expect(entry.getByRole("img", { name: title })).toBeVisible();
 }
@@ -41,10 +99,10 @@ test("naturtilsyn forbinder driftslederens ugeplan, mobil registrering og ekster
   const hosted = test.info().config.configFile.endsWith("playwright.nature-pilot.config.ts");
   const { naturePilot: pilot } = hosted ? readHostedNaturePilot() : await fixture();
   const restrictBackend = async (target: Page) => {
-    if (hosted) await target.route(/^https:\/\/[^/]+\.supabase\.co\//, route =>
-      new URL(route.request().url()).origin === naturePilotApi ? route.continue() : route.abort());
+    if (hosted) await restrictPilotRequests(target, new URL(baseURL!).origin);
   };
   await restrictBackend(page);
+  if (hosted) await verifyHostedPilotBuild(page, new URL(baseURL!).origin);
   const { users } = pilot;
   const title = "Under arbejdet · tilsyn ved vandløbet";
   await login(page, users.manager, pilot.organization);
@@ -75,6 +133,7 @@ test("naturtilsyn forbinder driftslederens ugeplan, mobil registrering og ekster
   const mobile = () =>
     browser.newContext({
       baseURL,
+      serviceWorkers: "allow",
       viewport: { width: 390, height: 844 },
       hasTouch: true,
       isMobile: true,
@@ -89,6 +148,9 @@ test("naturtilsyn forbinder driftslederens ugeplan, mobil registrering og ekster
     await restrictBackend(old);
     await signIntoJob(old, users.fieldB, "/opgaver");
     await expect(old.getByRole("heading", { name: "Mine opgaver", exact: true })).toBeVisible();
+    await expect(
+      old.getByText("Du har ingen tildelte opgaver med en gemt plan.", { exact: true }),
+    ).toBeVisible();
     await expect(old.getByText(title, { exact: true })).toHaveCount(0);
   } finally {
     await former.close();
@@ -130,7 +192,7 @@ test("naturtilsyn forbinder driftslederens ugeplan, mobil registrering og ekster
       await expect(contributor.getByRole("region", { name: "Fælles fotolog" })).toContainText(
         "Afmærkning langs brinken",
       );
-      await addPhoto(contributor, label);
+      await addPhoto(contributor, label, role === "Byggeledelse");
       await expect(contributor.getByRole("figure").filter({ hasText: label })).toContainText(role);
       if (role === "Kommune") {
         await contributor.goto("/opgaver?foto=" + pilot.afterId);
@@ -150,9 +212,21 @@ test("naturtilsyn forbinder driftslederens ugeplan, mobil registrering og ekster
   await page.getByRole("link", { name: "Fotolog for kontrolpunktet" }).click();
   await expect(page.getByRole("heading", { name: "Samlet fotodokumentation" })).toBeVisible();
   await expect(page.getByRole("figure")).toHaveCount(5);
-  for (const contribution of ["Zonen før arbejdet", "Afmærkning langs brinken", "Brinken efter arbejdet"])
+  const phases = page.getByRole("region", { name: "Dokumentation i de tre faser" });
+  await expect(phases).toContainText("Før arbejdet · 1 foto");
+  await expect(phases).toContainText("Under arbejdet · 3 fotos");
+  await expect(phases).toContainText("Efter arbejdet · 1 foto");
+  for (const contribution of [
+    "Zonen før arbejdet",
+    "Afmærkning langs brinken",
+    "Brinken efter arbejdet",
+  ])
     await expect(page.getByRole("figure").filter({ hasText: contribution })).toHaveCount(1);
-  await page.evaluate(() => { window.print = () => { document.documentElement.dataset.printRequested = "yes"; }; });
+  await page.evaluate(() => {
+    window.print = () => {
+      document.documentElement.dataset.printRequested = "yes";
+    };
+  });
   await page.getByRole("button", { name: "Udskriv samlet fotolog" }).click();
-  await expect(page.locator("html")).toHaveAttribute("data-print-requested","yes");
+  await expect(page.locator("html")).toHaveAttribute("data-print-requested", "yes");
 });

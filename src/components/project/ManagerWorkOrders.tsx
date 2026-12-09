@@ -203,7 +203,11 @@ function OrderCard({
         title: task.title,
         project: task.project_name,
         location: task.site_name || task.location_note,
-        schedule: scheduleLabel({ start: task.planned_start, end: task.planned_end, visitTime: task.visit_time }),
+        schedule: scheduleLabel({
+          start: task.planned_start,
+          end: task.planned_end,
+          visitTime: task.visit_time,
+        }),
         status: task.task_status ? workOrderStatusLabels[task.task_status] : "Jobstatus mangler",
         assignment: assignmentLabel(task),
       });
@@ -254,7 +258,11 @@ function OrderCard({
         <p className="flex items-start gap-2">
           <CalendarDays className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
           <span>
-            {scheduleLabel({ start: task.planned_start, end: task.planned_end, visitTime: task.visit_time })}
+            {scheduleLabel({
+              start: task.planned_start,
+              end: task.planned_end,
+              visitTime: task.visit_time,
+            })}
             {task.due_date && (
               <span className="block text-xs">
                 Frist: {scheduleDate.format(new Date(task.due_date))}

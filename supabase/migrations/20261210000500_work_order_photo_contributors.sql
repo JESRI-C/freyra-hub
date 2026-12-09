@@ -125,7 +125,7 @@ BEGIN
 END $$;
 
 CREATE FUNCTION private.list_work_order_photo_entries(p_action_id uuid,p_after uuid,p_limit int)
-RETURNS TABLE(id uuid,title text,note text,captured_at text,registered_at timestamptz,position jsonb,observed_position jsonb,position_note text,
+RETURNS TABLE(id uuid,title text,note text,captured_at text,registered_at timestamptz,"position" jsonb,observed_position jsonb,position_note text,
   contributor_id uuid,contributor_name text,contributor_role text,storage_path text,sha256 text)
 LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path='' AS $$
 BEGIN
@@ -339,7 +339,7 @@ LANGUAGE sql SECURITY INVOKER SET search_path='' AS $$ SELECT * FROM private.get
 REVOKE ALL ON FUNCTION private.get_work_order_photo_room(uuid),public.get_work_order_photo_room(uuid) FROM PUBLIC,anon,service_role;
 GRANT EXECUTE ON FUNCTION private.get_work_order_photo_room(uuid),public.get_work_order_photo_room(uuid) TO authenticated;
 
-CREATE FUNCTION public.list_work_order_photo_entries(p_action_id uuid,p_after uuid,p_limit int) RETURNS TABLE(id uuid,title text,note text,captured_at text,registered_at timestamptz,position jsonb,observed_position jsonb,position_note text,contributor_id uuid,contributor_name text,contributor_role text,storage_path text,sha256 text)
+CREATE FUNCTION public.list_work_order_photo_entries(p_action_id uuid,p_after uuid,p_limit int) RETURNS TABLE(id uuid,title text,note text,captured_at text,registered_at timestamptz,"position" jsonb,observed_position jsonb,position_note text,contributor_id uuid,contributor_name text,contributor_role text,storage_path text,sha256 text)
 LANGUAGE sql SECURITY INVOKER SET search_path='' AS $$ SELECT * FROM private.list_work_order_photo_entries(p_action_id,p_after,p_limit) $$;
 REVOKE ALL ON FUNCTION private.list_work_order_photo_entries(uuid,uuid,int),public.list_work_order_photo_entries(uuid,uuid,int) FROM PUBLIC,anon,service_role;
 GRANT EXECUTE ON FUNCTION private.list_work_order_photo_entries(uuid,uuid,int),public.list_work_order_photo_entries(uuid,uuid,int) TO authenticated;
