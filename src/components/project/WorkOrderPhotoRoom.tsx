@@ -3,6 +3,7 @@ import { Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { MAX_FIELD_PHOTO_BYTES } from "@/lib/field-photo-upload";
 import { WorkOrderPhotoDraftQueue, roomDraftSavedEvent } from "./WorkOrderPhotoDraftQueue";
+import { saveRoomDraft } from "@/services/work-order-photo-drafts";
 import type { PhotoPoint } from "@/lib/field-photo-position";
 import {
   contributorLabels,
@@ -545,7 +546,6 @@ function Capture({ actorId, room }: { actorId: string; room: PhotoRoom }) {
     setError("");
     setMessage("");
     try {
-      const { saveRoomDraft } = await import("@/services/work-order-photo-drafts");
       await saveRoomDraft(actorId, room, file, title.trim(), note, position);
       setMessage("Originalen er gemt på telefonen.");
       setFile(null);

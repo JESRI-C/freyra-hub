@@ -2,6 +2,7 @@ import { FIELD_OFFLINE_DB, type OfflinePhotoItem } from "@/lib/field-offline";
 import { WorkOrderActionIdSchema } from "@/lib/work-order-access";
 import type { PhotoPoint } from "@/lib/field-photo-position";
 import { openFieldOfflineStore } from "./field-offline-store";
+import { prepareOfflinePhoto } from "./field-offline-draft";
 import { drainFieldOfflineQueue, OfflineSyncError } from "./field-offline-sync";
 import { fetchPhotoRoom, type PhotoRoom } from "./work-order-photo-room";
 
@@ -22,7 +23,6 @@ export async function saveRoomDraft(
   note: string,
   position: PhotoPoint | null,
 ) {
-  const { prepareOfflinePhoto } = await import("./field-offline-service");
   const item = await prepareOfflinePhoto(actor, room.projectId, file, title, note, {
     schema: "freyra.field-photo-work-order/v1",
     organizationId: room.organizationId,
