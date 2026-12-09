@@ -3,14 +3,13 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { createHash } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
-import sharp from "sharp";
 import { login, type FixtureActor } from "./disposable-local-fixture";
 import {
   readHostedNaturePilot,
   restrictPilotRequests,
   verifyHostedPilotBuild,
 } from "./nature-pilot-hosted-fixture";
-import { syntheticPhoto } from "./synthetic-photo";
+import { syntheticGeotaggedUpload } from "./synthetic-photo";
 import { readZip } from "./read-zip";
 
 const title = "Afspærring set fra byggepladsen";
@@ -96,17 +95,7 @@ test("vandløbssagens godkendte aflevering fastholder byggeledelsens originale f
       p_after: null,
       p_limit: 100,
     });
-  const image = await sharp(syntheticPhoto())
-    .jpeg()
-    .withExif({
-      IFD3: {
-        GPSLatitudeRef: "N",
-        GPSLatitude: "56/1 6/1 3/1",
-        GPSLongitudeRef: "E",
-        GPSLongitude: "9/1 24/1 3/1",
-      },
-    })
-    .toBuffer();
+  const image = await syntheticGeotaggedUpload();
   const digest = createHash("sha256").update(image).digest("hex");
   const external = (await originals()).find((p: { title: string }) => p.title === title);
   if (!external)

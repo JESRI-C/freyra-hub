@@ -1,4 +1,30 @@
 import { deflateSync } from "node:zlib";
+import sharp from "sharp";
+
+// Seeded texture keeps this synthetic JPEG reproducible and larger than a TUS chunk.
+export async function syntheticGeotaggedUpload() {
+  const width = 2700,
+    height = 2700;
+  const pixels = Buffer.alloc(width * height * 3);
+  let state = 0x72697665;
+  for (let i = 0; i < pixels.length; i++) {
+    state ^= state << 13;
+    state ^= state >>> 17;
+    state ^= state << 5;
+    pixels[i] = state & 255;
+  }
+  return sharp(pixels, { raw: { width, height, channels: 3 } })
+    .jpeg({ quality: 97 })
+    .withExif({
+      IFD3: {
+        GPSLatitudeRef: "N",
+        GPSLatitude: "56/1 6/1 3/1",
+        GPSLongitudeRef: "E",
+        GPSLongitude: "9/1 24/1 3/1",
+      },
+    })
+    .toBuffer();
+}
 
 // A small generated color pattern: no customer image or camera metadata.
 export function syntheticPhoto(): Buffer {

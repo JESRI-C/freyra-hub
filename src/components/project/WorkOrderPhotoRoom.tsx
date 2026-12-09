@@ -3,6 +3,8 @@ import { Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { MAX_FIELD_PHOTO_BYTES } from "@/lib/field-photo-upload";
 import { WorkOrderPhotoDraftQueue, roomDraftSavedEvent } from "./WorkOrderPhotoDraftQueue";
+import { WorkOrderPhotoMap } from "./WorkOrderPhotoMap";
+import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import { saveRoomDraft } from "@/services/work-order-photo-drafts";
 import type { PhotoPoint } from "@/lib/field-photo-position";
 import {
@@ -289,6 +291,8 @@ function Gallery({
   const gallery = useRef<HTMLElement>(null);
   const [printError, setPrintError] = useState("");
   const [printing, setPrinting] = useState(false);
+  const [showMap, setShowMap] = useState(false);
+  const [openPhotoId, setOpenPhotoId] = useState("");
   const photos = useQuery({
     queryKey: ["work-photo-entries", actorId, room.actionId, report ?? "opgave"],
     queryFn: async (): Promise<{ jobs: PhotoSeriesJob[]; entries: SeriesPhoto[] }> =>
@@ -297,6 +301,9 @@ function Gallery({
         : { jobs: [], entries: await fetchRoomPhotos(actorId, room) },
     retry: false,
   });
+  const entries = photos.isSuccess ? photos.data.entries : [];
+  const hasPositions = entries.some((entry) => entry.position || entry.observed_position);
+  const openPhoto = entries.find((entry) => entry.id === openPhotoId);
   async function printGallery() {
     if (!photos.data?.entries.length || printing) return;
     setPrinting(true);
@@ -363,6 +370,16 @@ function Gallery({
       <section ref={gallery} className="space-y-3" aria-label="Fælles fotolog">
         <div className="flex flex-wrap items-center gap-3">
           <h2 className="font-semibold">Fotolog</h2>
+          {hasPositions && (
+            <button
+              type="button"
+              className={button + " print:hidden"}
+              aria-expanded={showMap}
+              onClick={() => setShowMap(!showMap)}
+            >
+              {showMap ? "Skjul fotokort" : "Vis fotokort"}
+            </button>
+          )}
           <button
             className={button + " print:hidden"}
             disabled={photos.isFetching}
@@ -385,6 +402,10 @@ function Gallery({
             {printError}
           </p>
         )}
+        {showMap && hasPositions && <WorkOrderPhotoMap photos={entries} onOpen={setOpenPhotoId} />}
+        {openPhoto && (
+          <OriginalPhoto actorId={actorId} photo={openPhoto} close={() => setOpenPhotoId("")} />
+        )}
         {photos.isFetching && <p role="status">Henter billeder…</p>}
         {photos.error && <p role="alert">{photos.error.message}</p>}
         {photos.isSuccess &&
@@ -394,7 +415,7 @@ function Gallery({
             <ol className="space-y-4">
               {photos.data.entries.map((photo) => (
                 <li key={photo.id}>
-                  <Photo actorId={actorId} photo={photo} />
+                  <Photo actorId={actorId} photo={photo} onOpen={setOpenPhotoId} />
                 </li>
               ))}
             </ol>
@@ -437,7 +458,62 @@ function PhaseOverview({ jobs, photos }: { jobs: PhotoSeriesJob[]; photos: Serie
     </section>
   );
 }
-function Photo({ actorId, photo }: { actorId: string; photo: SeriesPhoto }) {
+function OriginalPhoto({
+  actorId,
+  photo,
+  close,
+}: {
+  actorId: string;
+  photo: SeriesPhoto;
+  close: () => void;
+}) {
+  const original = useQuery({
+    queryKey: ["work-photo-original", actorId, photo.id],
+    queryFn: () => getRoomPhotoUrl(actorId, photo),
+    refetchOnMount: "always",
+    retry: false,
+  });
+  return (
+    <Dialog
+      open
+      onOpenChange={(open) => {
+        if (!open) close();
+      }}
+    >
+      <DialogContent
+        aria-describedby={undefined}
+        className="max-h-[95dvh] w-[95vw] max-w-4xl overflow-auto"
+      >
+        <DialogTitle>{photo.title}</DialogTitle>
+        {original.isFetching && <p role="status">Henter originalen…</p>}
+        {original.isError && (
+          <button className={button} onClick={() => void original.refetch()}>
+            Hent originalen igen
+          </button>
+        )}
+        {original.isSuccess && !original.isFetching && (
+          <a href={original.data} target="_blank" rel="noreferrer" className="space-y-2 underline">
+            <img
+              src={original.data}
+              alt={photo.title}
+              className="max-h-[65dvh] w-full object-contain"
+            />
+            <span>Åbn i fuld størrelse</span>
+          </a>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+function Photo({
+  actorId,
+  photo,
+  onOpen,
+}: {
+  actorId: string;
+  photo: SeriesPhoto;
+  onOpen: (id: string) => void;
+}) {
   const [failedUrl, setFailedUrl] = useState("");
   const url = useQuery({
     queryKey: ["work-photo-image", actorId, photo.id],
@@ -464,6 +540,13 @@ function Photo({ actorId, photo }: { actorId: string; photo: SeriesPhoto }) {
       )}
       <figcaption className="space-y-1">
         <h3 className="font-medium">{photo.title}</h3>
+        <button
+          type="button"
+          className="min-h-11 underline print:hidden"
+          onClick={() => onOpen(photo.id)}
+        >
+          Åbn original
+        </button>
         {photo.job && (
           <p className="text-sm">
             {[
