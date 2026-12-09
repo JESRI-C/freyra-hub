@@ -3,11 +3,12 @@ import type { Page } from "@playwright/test";
 import type { LocalFixture } from "./disposable-local-fixture";
 
 export const naturePilotApi = "https://wmxmdoqqxchaxtqockqz.supabase.co";
+const naturePilotWorker = "https://gofreyra-vandloeb-pilot.jesper-riel.workers.dev";
 const naturePilotStorage = "https://wmxmdoqqxchaxtqockqz.storage.supabase.co";
 export function readHostedNaturePilot() {
   const expected = process.env.FREYRA_NATURE_PILOT_ORIGIN;
-  if (!expected || !/^https:\/\/[a-z0-9-]+\.jesper-riel\.workers\.dev$/.test(expected))
-    throw new Error("Angiv pilotens Worker på jesper-riel.workers.dev for at starte hosted QA.");
+  if (expected !== naturePilotWorker)
+    throw new Error("Angiv vandløbspilotens Worker for at starte hosted QA.");
   const data = JSON.parse(readFileSync("tmp/riverbank-schema/qa.private.json", "utf8")) as {
     apiUrl: string;
     baseURL: string;

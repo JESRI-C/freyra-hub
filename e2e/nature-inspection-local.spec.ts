@@ -19,6 +19,13 @@ async function addPhoto(page: Page, title: string, offline = false) {
   const entry = page
     .getByRole("figure")
     .filter({ has: page.getByRole("heading", { name: title, exact: true }) });
+  const checkOriginal = async () => {
+    await expect(entry).toContainText(
+      offline ? "Billedets GPS: 56.10083, 9.40083" : "Billedet har ingen GPS-oplysninger.",
+    );
+    await expect(entry).toContainText("Observationssted: 56.10000, 9.40000");
+    await expect(entry.getByRole("img", { name: title })).toBeVisible();
+  };
   const gallery = page.getByRole("region", { name: "Fælles fotolog" });
   await expect(
     gallery
@@ -28,7 +35,7 @@ async function addPhoto(page: Page, title: string, offline = false) {
   ).toBeVisible();
   // Recover a QA run interrupted after a confirmed upload without duplicating its original.
   if (await entry.count()) {
-    await expect(entry.getByRole("img", { name: title })).toBeVisible();
+    await checkOriginal();
     return;
   }
   const image = offline
@@ -62,14 +69,28 @@ async function addPhoto(page: Page, title: string, offline = false) {
       undefined,
       { timeout: 125_000 },
     );
+    console.log(
+      "QA offlineklargøring",
+      await page.evaluate(() => ({ controlled: !!navigator.serviceWorker.controller })),
+    );
     await page.context().setOffline(true);
   }
   try {
     await page.getByRole("button", { name: "Gem foto på opgaven" }).click();
     if (offline) {
-      await expect(page.getByRole("region", { name: "Fotokladder på telefonen" })).toContainText(
-        title,
-      );
+      const saved = page
+        .getByRole("region", { name: "Fotokladder på telefonen" })
+        .getByText(title, { exact: true });
+      const formError = page.locator("form").getByRole("alert");
+      await expect(saved.or(formError)).toBeVisible();
+      if (await formError.isVisible())
+        throw new Error(
+          "Offlinegemning af originalen: " +
+            (await formError.innerText()).replace(
+              /https?:\/\/[^\s]+/g,
+              (url) => new URL(url).pathname,
+            ),
+        );
       await expect(entry).toHaveCount(0);
       await expect(
         page.getByText("Opgaven kan genåbnes uden net på denne telefon.", { exact: true }),
@@ -95,11 +116,7 @@ async function addPhoto(page: Page, title: string, offline = false) {
       .slice(0, 600);
     throw new Error("Fotojournalen kunne ikke bekræfte originalen. " + feedback, { cause: error });
   }
-  await expect(entry).toContainText(
-    offline ? "Billedets GPS: 56.10083, 9.40083" : "Billedet har ingen GPS-oplysninger.",
-  );
-  await expect(entry).toContainText("Observationssted: 56.10000, 9.40000");
-  await expect(entry.getByRole("img", { name: title })).toBeVisible();
+  await checkOriginal();
 }
 
 test("naturtilsyn forbinder driftslederens ugeplan, mobil registrering og eksterne fotobidrag", async ({
@@ -137,6 +154,15 @@ test("naturtilsyn forbinder driftslederens ugeplan, mobil registrering og ekster
   const dialog = page.getByRole("dialog");
   const chooser = dialog.getByRole("combobox", { name: "Udfører", exact: true });
   const previous = await chooser.inputValue();
+  if (hosted) {
+    await expect(
+      chooser.getByRole("option", { name: "Vandløbsmedarbejder A", exact: true }),
+    ).toBeAttached();
+    await expect(
+      chooser.getByRole("option", { name: "Vandløbsmedarbejder B", exact: true }),
+    ).toBeAttached();
+    console.log("QA: begge udførere har læselige navne i lederens personvælger.");
+  }
   await chooser.selectOption(users.fieldA.id);
   await dialog.getByLabel("Fra klokken").fill("09:30");
   await expect(dialog).toContainText("Sammenfald i klokkeslæt");
@@ -210,8 +236,8 @@ test("naturtilsyn forbinder driftslederens ugeplan, mobil registrering og ekster
     await field.close();
   }
   for (const [user, label, role] of [
-    [users.builder, "Afspærring set fra byggepladsen", "Byggeledelse"],
     [users.municipality, "Kommunens tilsynsbillede", "Kommune"],
+    [users.builder, "Afspærring set fra byggepladsen", "Byggeledelse"],
   ] as const) {
     const context = await mobile();
     try {
@@ -226,6 +252,7 @@ test("naturtilsyn forbinder driftslederens ugeplan, mobil registrering og ekster
         "Afmærkning langs brinken",
       );
       await addPhoto(contributor, label, role === "Byggeledelse");
+      console.log("QA verificeret fotobidrag", role);
       await expect(contributor.getByRole("figure").filter({ hasText: label })).toContainText(role);
       if (role === "Kommune") {
         await contributor.goto("/opgaver?foto=" + pilot.afterId);
