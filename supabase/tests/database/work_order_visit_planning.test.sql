@@ -5,9 +5,10 @@ CREATE FUNCTION pg_temp.k(n integer) RETURNS uuid LANGUAGE sql IMMUTABLE AS $$
   SELECT ('dd950000-0000-4000-8000-'||lpad(n::text,12,'0'))::uuid
 $$;
 INSERT INTO auth.users(instance_id,id,aud,role,email,encrypted_password,email_confirmed_at,raw_app_meta_data,raw_user_meta_data,created_at,updated_at)
- SELECT '00000000-0000-0000-0000-000000000000',pg_temp.k(n),'authenticated','authenticated','synthetic-visit-'||n||'@example.test','',now(),'{"provider":"email"}','{}',now(),now() FROM generate_series(1,3) n;
+ SELECT '00000000-0000-0000-0000-000000000000',pg_temp.k(n),'authenticated','authenticated','synthetic-visit-'||n||'@example.test','',now(),'{"provider":"email"}','{}',now(),now() FROM generate_series(1,4) n;
+UPDATE public.profiles SET full_name='Synthetic visit employee' WHERE id=pg_temp.k(2);
 INSERT INTO public.organizations(id,name,type,country) VALUES(pg_temp.k(11),'Synthetic visit org','test','Denmark');
-INSERT INTO public.organization_memberships(organization_id,user_id,role) SELECT pg_temp.k(11),pg_temp.k(n),'viewer' FROM generate_series(1,3) n;
+INSERT INTO public.organization_memberships(organization_id,user_id,role) SELECT pg_temp.k(11),pg_temp.k(n),'viewer' FROM generate_series(1,4) n;
 INSERT INTO public.projects(id,organization_id,name) VALUES(pg_temp.k(21),pg_temp.k(11),'Synthetic visit site');
 INSERT INTO public.project_members(project_id,user_id,role) VALUES(pg_temp.k(21),pg_temp.k(1),'project_manager'),(pg_temp.k(21),pg_temp.k(2),'field'),(pg_temp.k(21),pg_temp.k(3),'field');
 INSERT INTO public.actions(id,project_id,title) SELECT pg_temp.k(n),pg_temp.k(21),'Synthetic visit '||n FROM generate_series(31,33) n;
@@ -30,10 +31,17 @@ CREATE FUNCTION pg_temp.overlaps(a integer, person integer, slot jsonb) RETURNS 
 $$;
 SET LOCAL ROLE authenticated;
 SELECT set_config('request.jwt.claim.sub',pg_temp.k(1)::text,true);
+SELECT is((SELECT display_name FROM public.list_work_order_people(pg_temp.k(11),pg_temp.k(21),NULL,50) WHERE user_id=pg_temp.k(2)),
+ 'Synthetic visit employee','manager can distinguish members in the personnel selector');
+SELECT is(private.planner_member_name(pg_temp.k(21),pg_temp.k(4)),NULL::text,'an organization-only viewer is outside the named roster');
+SELECT is((SELECT email FROM public.list_work_order_people(pg_temp.k(11),pg_temp.k(21),NULL,50) WHERE user_id=pg_temp.k(2)),
+ (SELECT to_jsonb(p)->>'email' FROM public.profiles p WHERE p.id=pg_temp.k(2)),'the planner gets only the existing visibility of email');
 SELECT s.id FROM generate_series(31,33) n CROSS JOIN LATERAL public.save_work_order_plan(pg_temp.k(n),pg_temp.k(11),pg_temp.k(21),0,
  '{"schema":"freyra.work-order-plan/v1","title":"Synthetic check","description":"","instructions":"","profile":null,"responsibleId":null,"siteId":null,"watercourseVersionId":null,"locationNote":"","plannedStart":"2026-12-09","plannedEnd":"2026-12-09","priority":null,"plannedMethod":null,"watercourse":null}',
  '',pg_temp.k(n+100)) s;
 SELECT lives_ok($$SELECT pg_temp.assign_visit(31,2,1,0,201,'{"start":"09:00","end":"10:00"}')$$,'first visit and employee are saved together');
+SELECT is((SELECT item#>>'{candidate_names,0}' FROM public.list_manager_work_orders(pg_temp.k(11),pg_temp.k(21),'all','all',NULL,'',NULL,NULL,NULL,50,NULL) result,
+ lateral jsonb_array_elements(result->'items') item WHERE item->>'action_id'=pg_temp.k(31)::text),'Synthetic visit employee','week cards show the same scoped name');
 SELECT is(pg_temp.assign_visit(31,2,1,0,201,'{"start":"09:00","end":"10:00"}'),pg_temp.assignment_id(31,1),'retry returns the original assignment');
 SELECT is(pg_temp.overlaps(32,2,'{"start":"09:30","end":"10:30"}')->0->>'exact','true','overlapping clock times produce a confirmed conflict');
 SELECT is(pg_temp.overlaps(32,2,'{"start":"10:00","end":"10:30"}'),'[]'::jsonb,'adjacent time slots are free');
@@ -50,6 +58,7 @@ SELECT throws_ok($$SELECT pg_temp.assign_visit(31,2,2,1,205,'{"start":"14:00","e
 SELECT is((SELECT count(*)::int FROM public.work_order_plan_versions WHERE action_id=pg_temp.k(31)),2,'stale writes roll back both records');
 SELECT throws_ok($$SELECT pg_temp.assign_visit(31,3,2,2,206,'{"start":"10:00","end":"09:00"}')$$,'22023',NULL,'invalid times are rejected');
 SELECT set_config('request.jwt.claim.sub',pg_temp.k(2)::text,true);
+SELECT is(private.planner_member_name(pg_temp.k(21),pg_temp.k(3)),NULL::text,'staff cannot use the planner lookup for colleague profiles');
 SELECT is((SELECT count(*)::int FROM public.list_my_work_orders(NULL,20) WHERE action_id=pg_temp.k(31)),0,'former employee loses the assigned task');
 SELECT throws_ok($$SELECT pg_temp.overlaps(32,3,NULL)$$,'42501',NULL,'a field worker cannot inspect the management calendar');
 SELECT set_config('request.jwt.claim.sub',pg_temp.k(3)::text,true);

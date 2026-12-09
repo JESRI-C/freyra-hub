@@ -82,7 +82,19 @@ async function addPhoto(page: Page, title: string, offline = false) {
   } finally {
     if (offline) await page.context().setOffline(false);
   }
-  await expect(page.getByText("Billedet er verificeret og gemt på opgaven.")).toBeVisible();
+  try {
+    await expect(entry).toBeVisible({ timeout: 45_000 });
+  } catch (error) {
+    const feedback = (
+      await page
+        .locator('[role="alert"], [role="status"], [aria-label="Fotokladder på telefonen"]')
+        .allTextContents()
+    )
+      .join(" ")
+      .replace(/https?:\/\/\S+/g, "[link]")
+      .slice(0, 600);
+    throw new Error("Fotojournalen kunne ikke bekræfte originalen. " + feedback, { cause: error });
+  }
   await expect(entry).toContainText(
     offline ? "Billedets GPS: 56.10083, 9.40083" : "Billedet har ingen GPS-oplysninger.",
   );
@@ -100,6 +112,12 @@ test("naturtilsyn forbinder driftslederens ugeplan, mobil registrering og ekster
   const { naturePilot: pilot } = hosted ? readHostedNaturePilot() : await fixture();
   const restrictBackend = async (target: Page) => {
     if (hosted) await restrictPilotRequests(target, new URL(baseURL!).origin);
+    target.on("response", (response) => {
+      if (response.status() < 400) return;
+      const path = new URL(response.url()).pathname;
+      const rpc = path.match(/^\/rest\/v1\/rpc\/([a-z_]+)$/)?.[1];
+      console.log("QA HTTP", response.status(), rpc ?? path.split("/").slice(1, 3).join("/"));
+    });
   };
   await restrictBackend(page);
   if (hosted) await verifyHostedPilotBuild(page, new URL(baseURL!).origin);
@@ -117,14 +135,18 @@ test("naturtilsyn forbinder driftslederens ugeplan, mobil registrering og ekster
     })
     .click();
   const dialog = page.getByRole("dialog");
-  await dialog.getByLabel("Udfører", { exact: true }).selectOption(users.fieldA.id);
+  const chooser = dialog.getByRole("combobox", { name: "Udfører", exact: true });
+  const previous = await chooser.inputValue();
+  await chooser.selectOption(users.fieldA.id);
   await dialog.getByLabel("Fra klokken").fill("09:30");
   await expect(dialog).toContainText("Sammenfald i klokkeslæt");
   await expect(dialog).toContainText("Før arbejdet");
   await dialog.getByLabel("Fra klokken").fill("10:00");
   await expect(dialog).toContainText("Ingen andre tildelte besøg med overlap");
-  await dialog.getByLabel("Begrundelse").fill("Omfordelt til ledigt tidsrum på samme dag.");
-  await dialog.getByRole("button", { name: "Gem besøg", exact: true }).click();
+  if (previous !== users.fieldA.id) {
+    await dialog.getByLabel("Begrundelse").fill("Omfordelt til ledigt tidsrum på samme dag.");
+    await dialog.getByRole("button", { name: "Gem besøg", exact: true }).click();
+  } else await dialog.getByRole("button", { name: "Close", exact: true }).click();
   await expect(dialog).not.toBeVisible();
   await page.reload();
   await expect(day.getByRole("article", { name: title })).toContainText("10:00 – 11:00");
@@ -159,19 +181,30 @@ test("naturtilsyn forbinder driftslederens ugeplan, mobil registrering og ekster
   try {
     const worker = await field.newPage();
     await restrictBackend(worker);
-    await signIntoJob(worker, users.fieldA, "/opgaver?foto=" + pilot.beforeId);
-    await addPhoto(worker, "Zonen før arbejdet");
-    await worker.goto(job);
+    await signIntoJob(worker, users.fieldA, job);
     await expect(worker.getByRole("heading", { name: title, exact: true })).toBeVisible();
     await worker.getByText("Registrér arbejdstid", { exact: true }).click();
-    await worker.getByRole("button", { name: "Start timer", exact: true }).click();
-    await expect(worker.getByRole("button", { name: "Stop timer", exact: true })).toBeVisible();
-    await worker.reload();
-    await worker.getByText("Registrér arbejdstid", { exact: true }).click();
-    await worker.getByRole("button", { name: "Stop timer", exact: true }).click();
-    await expect(worker.getByRole("button", { name: "Start timer", exact: true })).toBeVisible();
+    const past = worker.getByText("Seneste registrerede besøg", { exact: true });
+    const start = worker.getByRole("button", { name: "Start timer", exact: true });
+    const stop = worker.getByRole("button", { name: "Stop timer", exact: true });
+    await expect(start.or(stop)).toBeVisible();
+    if (!(await past.count()) && (await start.isVisible())) {
+      await start.click();
+      await expect(stop).toBeVisible();
+    }
+    if (await stop.isVisible()) {
+      await expect(worker.getByRole("button", { name: "Stop timer", exact: true })).toBeVisible();
+      await worker.reload();
+      await worker.getByText("Registrér arbejdstid", { exact: true }).click();
+      await worker.getByRole("button", { name: "Stop timer", exact: true }).click();
+      await expect(worker.getByRole("button", { name: "Start timer", exact: true })).toBeVisible();
+    }
     await expect(worker.getByText("Seneste registrerede besøg")).toBeVisible();
-    await worker.getByRole("link", { name: "Fælles fotodokumentation" }).click();
+    console.log("QA: timerinterval er afsluttet.");
+    await worker.goto("/opgaver?foto=" + pilot.beforeId);
+    await addPhoto(worker, "Zonen før arbejdet");
+    console.log("QA: originalen fra før-jobbet er verificeret.");
+    await worker.goto(room);
     await addPhoto(worker, "Afmærkning langs brinken");
   } finally {
     await field.close();

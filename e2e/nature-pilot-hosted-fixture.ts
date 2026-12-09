@@ -3,6 +3,7 @@ import type { Page } from "@playwright/test";
 import type { LocalFixture } from "./disposable-local-fixture";
 
 export const naturePilotApi = "https://wmxmdoqqxchaxtqockqz.supabase.co";
+const naturePilotStorage = "https://wmxmdoqqxchaxtqockqz.storage.supabase.co";
 export function readHostedNaturePilot() {
   const expected = process.env.FREYRA_NATURE_PILOT_ORIGIN;
   if (!expected || !/^https:\/\/[a-z0-9-]+\.jesper-riel\.workers\.dev$/.test(expected))
@@ -20,7 +21,9 @@ export function readHostedNaturePilot() {
 export async function restrictPilotRequests(page: Page, appOrigin: string) {
   await page.context().route(/^https?:\/\//, (route) => {
     const origin = new URL(route.request().url()).origin;
-    return origin === appOrigin || origin === naturePilotApi ? route.continue() : route.abort();
+    return [appOrigin, naturePilotApi, naturePilotStorage].includes(origin)
+      ? route.continue()
+      : route.abort();
   });
 }
 
