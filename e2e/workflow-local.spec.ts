@@ -444,7 +444,13 @@ test("employee corrects a returned job from the map and a separate manager appro
       .getByLabel("Begrundelse for afleveringshandlingen", { exact: true })
       .fill("Præciserer koblingen mellem stedkontrol og originalfoto.");
     await task.getByRole("button", { name: "Gem afleveringshandling", exact: true }).click();
-    await task.getByRole("button", { name: "Åbn dokumentationen", exact: true }).click();
+    await expect(
+      task.getByRole("heading", { name: "Ret den genåbnede aflevering", exact: true }),
+    ).toBeVisible();
+    const documentation = task.locator("summary").filter({ hasText: /^Dokumentation$/ });
+    if (!(await documentation.evaluate((summary) => summary.closest("details")?.open))) {
+      await documentation.click();
+    }
     const correction = task.getByRole("region", { name: "Opgavens dokumentation", exact: true });
     await correction.getByRole("button", { name: "Ret kobling", exact: true }).first().click();
     await correction.getByLabel("Begrundelse", { exact: true }).fill(correctedEvidence);
