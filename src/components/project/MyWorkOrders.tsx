@@ -1,6 +1,19 @@
-import { WorkspaceGuide } from "@/components/WorkspaceGuide";
-import { programPageGuide } from "@/lib/program-map";
-import { useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import {
+  ArrowRight,
+  CalendarDays,
+  Camera,
+  CheckCheck,
+  ClipboardCheck,
+  Columns3,
+  List,
+  Map as MapIcon,
+  MapPin,
+  NotebookPen,
+  RefreshCw,
+  Search,
+  X,
+} from "lucide-react";
 import { Link, useBlocker } from "@tanstack/react-router";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
@@ -31,6 +44,72 @@ import { WorkOrderSubmissionPanel } from "./WorkOrderSubmissionPanel";
 import { CaseCustomerPanel } from "./CaseCustomerPanel";
 const button =
   "inline-flex min-h-11 items-center justify-center rounded-xl border px-4 py-2 text-sm font-medium disabled:opacity-50";
+
+const taskViews = [
+  ["list", "Liste", List],
+  ["map", "Kort", MapIcon],
+  ["board", "Kanban", Columns3],
+] as const;
+
+// A suggestion can only navigate to an existing panel. The panel checks the
+// current server state and user permissions before any change is made.
+function nextStep(task: MyWorkOrder, canAddPhotos: boolean) {
+  if (task.cancelled || task.task_status === "cancelled" || task.waiting_for_prerequisites)
+    return null;
+  if (task.task_status === "submitted")
+    return {
+      target: "submission",
+      label: task.can_review ? "Se afleveringen" : "Afventer gennemgang",
+      hint: task.can_review
+        ? "Se versionen og bilagene, før du tager stilling."
+        : "Du kan se den version, der er sendt til gennemgang.",
+    };
+  if (task.task_status === "approved")
+    return {
+      target: "submission",
+      label: "Se den godkendte version",
+      hint: "Find dokumentationen, der lå til grund for godkendelsen.",
+    };
+  if (!task.can_execute) return null;
+  switch (task.task_status) {
+    case "returned":
+      return {
+        target: "submission",
+        label: "Se hvad du skal rette",
+        hint: "Læs begrundelsen, så du ved, hvad der mangler før næste aflevering.",
+      };
+    case "reopened":
+      return {
+        target: "submission",
+        label: "Se hvad du skal rette",
+        hint: "Se den tidligere aflevering, og ret dokumentationen eller det udførte arbejde.",
+      };
+    case "performed":
+      return {
+        target: "submission",
+        label: "Klargør aflevering",
+        hint: "Kontrollér arbejdet og billederne, inden du sender dem til gennemgang.",
+      };
+    case "assigned":
+      return task.plan.instructions?.trim()
+        ? {
+            target: "status",
+            label: "Registrér start",
+            hint: "Læs instruktionen, og registrér tidspunktet, når du går i gang.",
+          }
+        : null;
+    case "started":
+      return canAddPhotos
+        ? {
+            target: "photo",
+            label: "Dokumentér arbejdet",
+            hint: "Åbn kamera og jobkort, så billederne bliver knyttet til denne opgave.",
+          }
+        : { target: "status", label: "Følg arbejdet", hint: "Se status og noter i logbogen." };
+    default:
+      return null;
+  }
+}
 
 const taskFilters = [
   ["all", "Alle"],
@@ -312,6 +391,7 @@ function LinkedMyWorkOrder({
 
 function MyTasks({ actorId }: { actorId: string }) {
   const load = useServerFn(listCurrentUserWorkOrders);
+  const loadSelected = useServerFn(openCurrentUserWorkOrderLink);
   const [editors, setEditors] = useState<Set<string>>(() => new Set());
   const [activeTaskId, setActiveTask] = useState<string | null>(null);
   const [view, setView] = useState<"list" | "board" | "map">("list");
@@ -319,6 +399,30 @@ function MyTasks({ actorId }: { actorId: string }) {
   const [filter, setFilter] = useState<(typeof taskFilters)[number][0]>("all");
   const [searchInput, setSearchInput] = useState("");
   const [search, setSearch] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const searchField = useRef<HTMLInputElement>(null);
+  const previousTask = useRef<string | null>(null);
+  const listRoot = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (searchOpen) searchField.current?.focus();
+  }, [searchOpen]);
+  useEffect(() => {
+    if (!activeTaskId && previousTask.current && listRoot.current) {
+      const source =
+        view === "list"
+          ? Array.from(
+              listRoot.current.querySelectorAll<HTMLButtonElement>("button[data-open-task]"),
+            ).find((button) => button.dataset.openTask === previousTask.current)
+          : undefined;
+      (
+        source ??
+        listRoot.current.querySelector<HTMLButtonElement>(
+          'button[data-task-view][aria-pressed="true"]',
+        )
+      )?.focus();
+    }
+    previousTask.current = activeTaskId;
+  }, [activeTaskId, view]);
   useBlocker({
     shouldBlockFn: () => editors.size > 0,
     enableBeforeUnload: editors.size > 0,
@@ -342,142 +446,182 @@ function MyTasks({ actorId }: { actorId: string }) {
     refetchOnReconnect: editors.size === 0,
   });
   const items = tasks.isError ? [] : (tasks.data?.pages.flatMap((page) => page.items) ?? []);
+  // A successful status change can remove the open job from the active filter.
+  // Read that exact job through the authorized link instead of retaining a stale card.
+  const leftFilter =
+    tasks.isSuccess &&
+    !!activeTaskId &&
+    (filter !== "all" || !!search) &&
+    !items.some((item) => item.action_id === activeTaskId);
+  const selected = useQuery({
+    queryKey: ["my-work-orders", actorId, "outside-filter", activeTaskId],
+    queryFn: () => loadSelected({ data: { expectedActorId: actorId, actionId: activeTaskId! } }),
+    enabled: leftFilter,
+    gcTime: 0,
+    retry: false,
+    refetchOnWindowFocus: editors.size === 0,
+    refetchOnReconnect: editors.size === 0,
+  });
+  const selectedTask =
+    leftFilter &&
+    selected.isSuccess &&
+    !selected.isFetching &&
+    selected.data?.action_id === activeTaskId &&
+    selected.data?.user_id === actorId
+      ? selected.data
+      : null;
   const showBoard = view === "board" && !activeTaskId;
   const showMap = view === "map" && !activeTaskId;
   return (
     <main
+      ref={listRoot}
       className={`mx-auto min-h-dvh space-y-4 p-3 pb-12 sm:p-6 [overflow-wrap:anywhere] ${showBoard || showMap ? "max-w-6xl" : "max-w-3xl"}`}
     >
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="text-2xl font-semibold">Mine opgaver</h1>
-        <button
-          className={button}
-          disabled={tasks.isFetching || editors.size > 0}
-          onClick={() => void tasks.refetch()}
-        >
-          {tasks.isFetching ? "Henter…" : "Opdater opgaver"}
-        </button>
-      </header>
-      {!activeTaskId && <WorkspaceGuide {...programPageGuide("/opgaver")!} />}
-      {!activeTaskId && (
-        <div role="group" aria-label="Visning af mine opgaver" className="flex gap-2">
+      <header className="flex items-center justify-between gap-2">
+        <h1 className={activeTaskId ? "sr-only" : "text-3xl tracking-tight"}>Mine opgaver</h1>
+        {activeTaskId && (
           <button
             type="button"
-            className={
-              button + (view === "list" ? " bg-primary text-primary-foreground" : " bg-card")
-            }
-            aria-pressed={view === "list"}
+            className="min-h-11 text-left text-sm font-medium text-primary hover:underline disabled:opacity-50"
             disabled={editors.size > 0}
-            onClick={() => setView("list")}
+            onClick={() => {
+              setActiveTask(null);
+              if (view === "board" || view === "map") void tasks.refetch();
+            }}
           >
-            Liste
+            {view === "board"
+              ? "← Tilbage til opgavetavlen"
+              : view === "map"
+                ? "← Tilbage til opgavekortet"
+                : "← Tilbage til opgavelisten"}
           </button>
-          <button
-            type="button"
-            className={
-              button + (view === "board" ? " bg-primary text-primary-foreground" : " bg-card")
-            }
-            aria-pressed={view === "board"}
-            disabled={editors.size > 0}
-            onClick={() => setView("board")}
-          >
-            Kanban
-          </button>
-          <button
-            type="button"
-            className={
-              button + (view === "map" ? " bg-primary text-primary-foreground" : " bg-card")
-            }
-            aria-pressed={view === "map"}
-            disabled={editors.size > 0}
-            onClick={() => setView("map")}
-          >
-            Kort
-          </button>
-        </div>
-      )}
-      {!activeTaskId && (
-        <form
-          className="flex flex-wrap items-end gap-2"
-          onSubmit={(event) => {
-            event.preventDefault();
-            setSearch(searchInput.trim());
-          }}
-        >
-          <label className="min-w-0 flex-1 text-sm font-medium">
-            Find opgave efter titel
-            <input
-              type="search"
-              maxLength={120}
-              value={searchInput}
-              onChange={(event) => setSearchInput(event.target.value)}
-              className="mt-1 block min-h-11 w-full rounded-xl border bg-background px-3 text-base"
-            />
-          </label>
-          <button type="submit" className={button}>
-            Søg
-          </button>
-          {search && (
+        )}
+        <div className="flex items-center gap-1">
+          {!activeTaskId && (
             <button
               type="button"
-              className={button}
-              onClick={() => {
-                setSearchInput("");
-                setSearch("");
-              }}
+              aria-expanded={searchOpen}
+              aria-controls="task-search"
+              title="Søg efter opgave"
+              aria-label="Søg efter opgave"
+              className="inline-flex size-11 items-center justify-center rounded-full text-primary hover:bg-muted aria-expanded:bg-secondary"
+              onClick={() => setSearchOpen(!searchOpen)}
             >
-              Ryd søgning
+              {searchOpen ? <X size={20} aria-hidden /> : <Search size={20} aria-hidden />}
             </button>
           )}
-        </form>
-      )}
-      {!activeTaskId && (
-        <div role="group" aria-label="Filtrér mine opgaver" className="flex flex-wrap gap-2">
-          {taskFilters.map(([value, label]) => (
-            <button
-              key={value}
-              type="button"
-              className={
-                button + (filter === value ? " bg-primary text-primary-foreground" : " bg-card")
-              }
-              aria-pressed={filter === value}
-              disabled={editors.size > 0}
-              onClick={() => setFilter(value)}
-            >
-              {label}
-            </button>
-          ))}
+          <button
+            type="button"
+            title="Opdater opgaver"
+            className="inline-flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-full text-sm font-medium text-primary hover:bg-muted disabled:opacity-60 sm:px-3"
+            disabled={tasks.isFetching || editors.size > 0}
+            onClick={() => void tasks.refetch()}
+          >
+            <RefreshCw size={18} aria-hidden className={tasks.isFetching ? "animate-spin" : ""} />
+            <span className="sr-only sm:not-sr-only">
+              {tasks.isFetching ? "Henter…" : "Opdater opgaver"}
+            </span>
+          </button>
         </div>
-      )}
-      {activeTaskId && (
-        <button
-          type="button"
-          className={button}
-          disabled={editors.size > 0}
-          onClick={() => {
-            setActiveTask(null);
-            if (view === "board" || view === "map") void tasks.refetch();
-          }}
-        >
-          {view === "board"
-            ? "← Tilbage til opgavetavlen"
-            : view === "map"
-              ? "← Tilbage til opgavekortet"
-              : "← Tilbage til opgavelisten"}
-        </button>
+      </header>
+      {!activeTaskId && (
+        <div className="space-y-2">
+          <div
+            role="group"
+            aria-label="Visning af mine opgaver"
+            className="grid grid-cols-3 gap-1 rounded-xl bg-muted p-1"
+          >
+            {taskViews.map(([value, name, Icon]) => (
+              <button
+                key={value}
+                type="button"
+                data-task-view={value}
+                aria-pressed={view === value}
+                className="inline-flex min-h-11 flex-wrap items-center justify-center gap-1.5 rounded-lg text-sm font-medium hover:bg-card/70 aria-pressed:bg-primary aria-pressed:text-primary-foreground"
+                disabled={editors.size > 0}
+                onClick={() => setView(value)}
+              >
+                <Icon size={17} aria-hidden />
+                {name}
+              </button>
+            ))}
+          </div>
+          <form
+            id="task-search"
+            hidden={!searchOpen}
+            onSubmit={(event) => {
+              event.preventDefault();
+              setSearch(searchInput.trim());
+            }}
+          >
+            <div className="flex gap-2">
+              <label className="min-w-0 flex-1">
+                <span className="sr-only">Find opgave efter titel</span>
+                <input
+                  type="search"
+                  maxLength={120}
+                  value={searchInput}
+                  ref={searchField}
+                  placeholder="Find opgave efter titel"
+                  onChange={(event) => setSearchInput(event.target.value)}
+                  className="block min-h-11 w-full rounded-xl border bg-card px-3 text-base"
+                />
+              </label>
+              <button type="submit" className={button + " bg-primary text-primary-foreground"}>
+                Søg
+              </button>
+            </div>
+          </form>
+          {search && (
+            <div className="flex flex-wrap items-center justify-between gap-x-3 rounded-lg bg-secondary px-3 text-sm">
+              <span>Viser “{search}”</span>
+              <button
+                type="button"
+                className="inline-flex min-h-11 items-center gap-1 font-medium text-primary"
+                onClick={() => {
+                  setSearchInput("");
+                  setSearch("");
+                }}
+              >
+                Ryd søgning
+                <X aria-hidden size={15} />
+              </button>
+            </div>
+          )}
+          <div
+            role="group"
+            aria-label="Filtrér mine opgaver"
+            className="flex flex-wrap items-center justify-between gap-1 border-b sm:justify-start sm:gap-4"
+          >
+            {taskFilters.map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                className="min-h-11 min-w-11 border-b-2 border-transparent px-1 text-sm font-medium text-muted-foreground hover:text-foreground aria-pressed:border-primary aria-pressed:font-semibold aria-pressed:text-primary sm:px-2"
+                aria-pressed={filter === value}
+                disabled={editors.size > 0}
+                onClick={() => setFilter(value)}
+              >
+                {label}
+              </button>
+            ))}
+            {tasks.isSuccess && (
+              <span
+                role="status"
+                className="ml-auto hidden text-sm text-muted-foreground sm:inline"
+              >
+                {items.length} {items.length === 1 ? "opgave" : "opgaver"}{" "}
+                {tasks.hasNextPage ? "indlæst" : "vist"}
+              </span>
+            )}
+          </div>
+        </div>
       )}
       {!!editors.size && (
         <p role="status" className="text-sm">
           Gem eller fortryd din kladde, før du opdaterer listen eller overtager en anden opgave.
         </p>
       )}
-      <Link
-        to="/select"
-        disabled={editors.size > 0}
-        className="inline-flex min-h-11 items-center text-sm underline"
-      >
-        Åbn projektoversigten
-      </Link>
       {tasks.isPending && <p role="status">Henter dine opgaver…</p>}
       {tasks.isError && (
         <p role="alert" className="rounded-xl border border-destructive p-3">
@@ -485,7 +629,22 @@ function MyTasks({ actorId }: { actorId: string }) {
           igen.
         </p>
       )}
-      {tasks.isSuccess && !items.length && (
+      {leftFilter && selected.isFetching && <p role="status">Henter opgavens nye status…</p>}
+      {leftFilter && selected.isError && (
+        <div role="alert">
+          Opgaven kunne ikke hentes.{" "}
+          <button type="button" className={button} onClick={() => void selected.refetch()}>
+            Prøv igen
+          </button>
+        </div>
+      )}
+      {tasks.isSuccess &&
+        activeTaskId &&
+        !items.some((item) => item.action_id === activeTaskId) &&
+        (!leftFilter || (selected.isSuccess && !selected.isFetching && !selectedTask)) && (
+          <p role="status">Opgaven vises ikke længere i dette udvalg.</p>
+        )}
+      {tasks.isSuccess && !activeTaskId && !items.length && (
         <p role="status" className="rounded-xl border p-4">
           {search
             ? `Ingen opgaver matcher “${search}” i den valgte visning.`
@@ -507,7 +666,7 @@ function MyTasks({ actorId }: { actorId: string }) {
           onViewport={setMapViewport}
         />
       )}
-      {items.map((task) => (
+      {(selectedTask ? [...items, selectedTask] : items).map((task) => (
         <div
           key={task.action_id}
           hidden={
@@ -540,6 +699,14 @@ function MyTasks({ actorId }: { actorId: string }) {
           {tasks.isFetchingNextPage ? "Henter…" : "Hent flere opgaver"}
         </button>
       )}
+      <Link
+        to="/select"
+        disabled={editors.size > 0}
+        className="inline-flex min-h-11 items-center gap-2 text-sm font-medium text-primary underline underline-offset-4"
+      >
+        Åbn projektoversigten
+        <ArrowRight size={16} aria-hidden />
+      </Link>
     </main>
   );
 }
@@ -560,8 +727,8 @@ function TaskCard({
   active: boolean;
   onOpen: () => void;
 }) {
-  const canExecute = task.can_execute && !task.cancelled;
-  const canPlan = task.can_plan && !task.cancelled;
+  const canExecute = task.can_execute && !task.cancelled && task.task_status !== "cancelled";
+  const canPlan = task.can_plan && !task.cancelled && task.task_status !== "cancelled";
   const claim = useServerFn(claimProjectWorkOrderPool),
     cache = useQueryClient();
   const loadFieldAccess = useServerFn(getFieldJobAccess);
@@ -610,13 +777,13 @@ function TaskCard({
           ? "status"
           : null
       : null;
-  function openCompletionPanel() {
-    if (completionTarget === "submission") {
+  function openPanel(target: "status" | "submission" | null) {
+    if (target === "submission") {
       if (!submissionDetails.current) return;
       submissionDetails.current.open = true;
       setSubmissionOpened(true);
       submissionSummary.current?.focus();
-    } else if (completionTarget === "status") {
+    } else if (target === "status") {
       if (!statusDetails.current) return;
       statusDetails.current.open = true;
       setStatusOpened(true);
@@ -665,73 +832,224 @@ function TaskCard({
       reportEditing("claim", false);
     }
   }
+  const step = nextStep(task, canContributeField);
+  const attention = task.task_status === "returned" || task.task_status === "reopened";
+  const cancelled = task.cancelled || task.task_status === "cancelled";
+  const statusText = cancelled
+    ? "Aflyst"
+    : task.waiting_for_prerequisites
+      ? "Afventer"
+      : task.task_status
+        ? workOrderStatusLabels[task.task_status]
+        : "Status ikke oplyst";
+  const showPrimary = active && !completionIntent && step;
+  const heading = useRef<HTMLHeadingElement>(null);
+  const headingId = useId();
+  useEffect(() => {
+    if (active) heading.current?.focus();
+  }, [active]);
+  const actions: { name: string; element: React.ReactElement }[] = [];
+  function actionStyle(name: string) {
+    return (
+      button +
+      " w-full gap-2 text-left " +
+      (showPrimary && step?.target === name
+        ? "min-h-12 border-transparent bg-primary text-primary-foreground hover:bg-primary/90"
+        : "justify-start bg-card hover:bg-muted")
+    );
+  }
+  if (canContributeField) {
+    actions.push(
+      {
+        name: "photo",
+        element: (
+          <Link
+            key="photo"
+            to="/felt"
+            search={{ project: task.project_id, task: task.action_id }}
+            className={actionStyle("photo")}
+            disabled={locked || busy}
+          >
+            <Camera size={18} aria-hidden className="shrink-0" />
+            Fotos og jobkort på opgaven
+          </Link>
+        ),
+      },
+      {
+        name: "execution",
+        element: (
+          <Link
+            key="execution"
+            to="/app/projects/$slug"
+            params={{ slug: task.project_id }}
+            search={{ step: "udfoerelse", task: task.action_id, work: "execution" }}
+            className={actionStyle("execution")}
+            disabled={locked || busy}
+          >
+            <ClipboardCheck size={18} aria-hidden className="shrink-0" />
+            Registrér udført arbejde
+          </Link>
+        ),
+      },
+    );
+  } else if (canPlan) {
+    actions.push({
+      name: "plan",
+      element: (
+        <Link
+          key="plan"
+          to="/app/projects/$slug"
+          params={{ slug: task.project_id }}
+          search={{ tab: "handlinger", task: task.action_id, work: "plan" }}
+          className={actionStyle("plan")}
+          disabled={locked || busy}
+        >
+          Åbn arbejdsgrundlag
+        </Link>
+      ),
+    });
+  }
+  if (canExecute)
+    actions.push({
+      name: "status",
+      element: (
+        <button
+          key="status"
+          type="button"
+          className={actionStyle("status")}
+          disabled={locked || busy}
+          onClick={() => openPanel("status")}
+        >
+          <NotebookPen aria-hidden size={18} className="shrink-0" />
+          Gå til status og logbog
+        </button>
+      ),
+    });
+  if ((canExecute || step?.target === "submission") && !task.waiting_for_prerequisites)
+    actions.push({
+      name: "submission",
+      element: (
+        <button
+          key="submission"
+          type="button"
+          className={actionStyle("submission")}
+          disabled={locked || busy}
+          onClick={() => openPanel("submission")}
+        >
+          <ArrowRight size={18} aria-hidden className="shrink-0" />
+          Gå til aflevering
+        </button>
+      ),
+    });
+  const primaryAction = actions.find(({ name }) => name === step?.target)?.element;
   return (
-    <article className="min-w-0 space-y-3 rounded-2xl border bg-card p-4">
-      <h2 className="text-lg font-semibold">{task.plan.title}</h2>
-      <p className="text-sm font-medium">
-        {task.task_status ? workOrderStatusLabels[task.task_status] : "Status ikke oplyst"}
-        {` · Arbejdsgrundlag version ${task.plan_version}`}
-      </p>
-      <p className="text-sm">
-        {task.assignment_mode ? assignmentModeLabels[task.assignment_mode] : "Direkte opgaveadgang"}
-        {task.assignment_mode === "pool"
-          ? task.claimed_by === actorId
-            ? " · Overtaget af dig"
-            : task.claimed_by
-              ? " · Overtaget"
-              : " · Ledig"
-          : ""}
-      </p>
-      <dl aria-label="Planlagt tid og sted" className="space-y-1 text-sm">
-        <div className="flex flex-wrap gap-x-2">
-          <dt className="font-medium">
-            {task.plan.plannedEnd ? "Planlagt periode" : "Planlagt start"}
+    <article
+      className={
+        "relative min-w-0 rounded-2xl border bg-card shadow-soft " +
+        (active
+          ? "space-y-3 p-4 sm:p-5"
+          : "space-y-2 px-4 pt-4 pb-1 hover:border-primary/50 sm:px-5")
+      }
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+        <span
+          className={
+            "inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 font-semibold " +
+            (cancelled
+              ? "bg-muted text-muted-foreground"
+              : attention || task.waiting_for_prerequisites
+                ? "bg-amber-100 text-amber-950 dark:bg-amber-950 dark:text-amber-100"
+                : "bg-secondary text-primary")
+          }
+        >
+          {task.task_status === "approved" && !cancelled && !task.waiting_for_prerequisites && (
+            <CheckCheck size={15} aria-hidden />
+          )}
+          {statusText}
+        </span>
+        <span className="inline-flex items-center gap-1.5 text-muted-foreground">
+          {task.assignment_mode === "person"
+            ? "Personlig tildeling"
+            : task.assignment_mode
+              ? assignmentModeLabels[task.assignment_mode]
+              : "Direkte opgaveadgang"}
+          {task.assignment_mode === "pool"
+            ? task.claimed_by === actorId
+              ? " · Overtaget af dig"
+              : task.claimed_by
+                ? " · Overtaget"
+                : " · Ledig"
+            : ""}
+        </span>
+      </div>
+      <h2
+        tabIndex={-1}
+        ref={heading}
+        id={headingId}
+        className="w-fit scroll-mt-24 rounded-sm text-[1.4rem] leading-tight sm:text-2xl"
+      >
+        {task.plan.title}
+      </h2>
+      <dl aria-label="Planlagt tid og sted" className="flex flex-wrap gap-x-5 gap-y-1.5 text-sm">
+        {task.plan.locationNote && (
+          <div className="flex min-w-0 items-start gap-2">
+            <dt>
+              <MapPin size={16} aria-hidden className="mt-0.5 text-primary" />
+              <span className="sr-only">Sted</span>
+            </dt>
+            <dd className={active ? "" : "line-clamp-2"}>{task.plan.locationNote}</dd>
+          </div>
+        )}
+        <div className="flex items-start gap-2">
+          <dt>
+            <CalendarDays size={16} aria-hidden className="mt-0.5 text-primary" />
+            <span className="sr-only">
+              {task.plan.plannedEnd ? "Planlagt periode" : "Planlagt start"}
+            </span>
           </dt>
           <dd>{scheduleLabel({ start: task.plan.plannedStart, end: task.plan.plannedEnd })}</dd>
         </div>
-        {task.plan.locationNote && (
-          <div>
-            <dt className="font-medium">Sted</dt>
-            <dd className="line-clamp-2 [overflow-wrap:anywhere]">{task.plan.locationNote}</dd>
-          </div>
-        )}
       </dl>
-      {task.cancelled && (
-        <p className="rounded-xl border bg-muted px-3 py-2 text-sm font-medium">
-          Aflyst. Se instruktion og historik ved at åbne opgaven.
+      {cancelled && (
+        <p className="rounded-lg bg-muted px-3 py-2 text-sm">
+          Aflyst. Du kan stadig læse instruktionen og historikken.
         </p>
       )}
-      {!task.cancelled && task.waiting_for_prerequisites && (
-        <p className="rounded-xl border border-amber-600/40 bg-amber-50 px-3 py-2 text-sm font-medium dark:bg-amber-950">
-          Afventer forudsætninger. Arbejdet kan startes, når de er udført.
+      {!cancelled && task.waiting_for_prerequisites && (
+        <p className="rounded-lg bg-amber-50 px-3 py-2 text-sm dark:bg-amber-950">
+          Afventer forudsætninger. Du kan starte, når de er opfyldt.
         </p>
       )}
       {!active && (
-        <button
-          type="button"
-          className={button + " w-full bg-primary text-primary-foreground"}
-          disabled={locked}
-          onClick={onOpen}
-        >
-          Åbn opgave
-        </button>
+        <div className="flex flex-wrap items-center justify-between gap-x-2 border-t">
+          <p className="text-sm text-muted-foreground">
+            {step && task.task_status !== "started"
+              ? step.label
+              : task.task_status === "started" && canExecute && !task.waiting_for_prerequisites
+                ? "Fortsæt arbejdet"
+                : ""}
+          </p>
+          <button
+            type="button"
+            className="ml-auto inline-flex min-h-11 items-center gap-2 rounded-lg text-sm font-semibold text-primary after:absolute after:inset-0 after:rounded-2xl hover:underline focus-visible:after:ring-2 focus-visible:after:ring-primary disabled:opacity-50"
+            aria-describedby={headingId}
+            data-open-task={task.action_id}
+            disabled={locked}
+            onClick={onOpen}
+          >
+            Åbn opgave
+            <ArrowRight size={17} aria-hidden />
+          </button>
+        </div>
       )}
       <div hidden={!active} className="space-y-3">
-        <section aria-label="Opgavens instruktion" className="space-y-2 rounded-xl bg-muted/40 p-3">
-          <h3 className="font-medium">Det skal du gøre</h3>
-          <p className="whitespace-pre-wrap text-sm">
-            {task.plan.instructions ||
+        <section aria-label="Opgavens instruktion" className="space-y-1 border-t pt-3">
+          <h3 className="font-semibold">Det skal du gøre</h3>
+          <p className="whitespace-pre-wrap text-sm leading-6">
+            {task.plan.instructions?.trim() ||
               "Der er endnu ikke angivet en instruktion. Kontakt projektansvarlig, før arbejdet udføres."}
           </p>
         </section>
-        {active && (
-          <CaseCustomerPanel
-            actorId={actorId}
-            organizationId={task.organization_id}
-            projectId={task.project_id}
-            actionId={task.action_id}
-          />
-        )}
         {active && canExecute && !task.waiting_for_prerequisites && (
           <>
             {fieldAccess.isFetching && (
@@ -781,7 +1099,7 @@ function TaskCard({
                   type="button"
                   className={button}
                   disabled={locked || busy}
-                  onClick={openCompletionPanel}
+                  onClick={() => openPanel(completionTarget)}
                 >
                   {completionTarget === "submission"
                     ? "Fortsæt til aflevering"
@@ -799,100 +1117,34 @@ function TaskCard({
             )}
           </section>
         )}
-        {(canPlan || canExecute) && (
-          <section
-            aria-labelledby={`workflow-${task.action_id}`}
-            className="space-y-3 rounded-xl border p-3"
-          >
-            <h3 id={`workflow-${task.action_id}`} className="font-semibold">
-              Udfør og aflever
-            </h3>
-            <ol className="list-decimal space-y-2 pl-5 marker:text-sm marker:text-muted-foreground">
-              {canContributeField && (
-                <>
-                  <li>
-                    <Link
-                      to="/felt"
-                      search={{ project: task.project_id, task: task.action_id }}
-                      className={
-                        button +
-                        " w-full justify-start gap-2 bg-primary text-left text-primary-foreground"
-                      }
-                      disabled={locked || busy}
-                    >
-                      Fotos og jobkort på opgaven
-                    </Link>
-                  </li>
-                  <li>
-                    <Link
-                      to="/app/projects/$slug"
-                      params={{ slug: task.project_id }}
-                      search={{ step: "udfoerelse", task: task.action_id, work: "execution" }}
-                      className={button + " w-full justify-start gap-2 text-left"}
-                      disabled={locked || busy}
-                    >
-                      Registrér udført arbejde
-                    </Link>
-                  </li>
-                </>
-              )}
-              {canPlan && !canContributeField && (
-                <li>
-                  <Link
-                    to="/app/projects/$slug"
-                    params={{ slug: task.project_id }}
-                    search={{ tab: "handlinger", task: task.action_id, work: "plan" }}
-                    className={button + " w-full justify-start text-left"}
-                    disabled={locked || busy}
-                  >
-                    Åbn arbejdsgrundlag
-                  </Link>
-                </li>
-              )}
-              {canExecute && !task.waiting_for_prerequisites && (
-                <li>
-                  <button
-                    type="button"
-                    className={button + " w-full justify-start gap-2 text-left"}
-                    disabled={locked || busy}
-                    onClick={() => {
-                      if (!submissionDetails.current) return;
-                      submissionDetails.current.open = true;
-                      setSubmissionOpened(true);
-                      submissionSummary.current?.focus();
-                    }}
-                  >
-                    Gå til aflevering
-                  </button>
-                </li>
-              )}
-            </ol>
+        {(canPlan || canExecute || step?.target === "submission") && (
+          <section aria-label="Udfør og aflever" className="space-y-2">
+            {showPrimary && (
+              <div className="rounded-xl bg-secondary p-3 sm:p-4">
+                <h3 className="font-semibold text-primary">{showPrimary.label}</h3>
+                <p className="mb-3 mt-1 text-sm leading-5">{showPrimary.hint}</p>
+                {primaryAction}
+              </div>
+            )}
+            <div className="grid gap-2 sm:grid-cols-2 sm:[&>*:last-child:nth-child(odd)]:col-span-2">
+              {!showPrimary && primaryAction}
+              {actions.filter(({ name }) => name !== step?.target).map(({ element }) => element)}
+            </div>
           </section>
         )}
-        {canExecute && (
-          <div className="space-y-2 rounded-xl border p-3">
-            <p className="text-sm">
-              {task.waiting_for_prerequisites
-                ? "Du kan følge opgaven i logbogen, mens du venter."
-                : "Når du har læst instruktionen, kan du opdatere status og skrive noter i logbogen."}
-            </p>
-            <button
-              type="button"
-              className={button}
-              disabled={locked || busy}
-              onClick={() => {
-                if (!statusDetails.current) return;
-                statusDetails.current.open = true;
-                setStatusOpened(true);
-                statusSummary.current?.focus();
-              }}
-            >
-              Gå til status og logbog
-            </button>
-          </div>
+        {active && (
+          <CaseCustomerPanel
+            actorId={actorId}
+            organizationId={task.organization_id}
+            projectId={task.project_id}
+            actionId={task.action_id}
+          />
         )}
         <details>
           <summary className="min-h-11 cursor-pointer py-2 font-medium">Se arbejdsgrundlag</summary>
+          <p className="text-sm text-muted-foreground">
+            Arbejdsgrundlag version {task.plan_version}
+          </p>
           <WorkOrderPlanSummary row={{ plan: task.plan, version: task.plan_version }} />
         </details>
         {active && canExecute && (
@@ -927,7 +1179,7 @@ function TaskCard({
             }}
           />
         )}
-        {task.can_claim && !task.cancelled && (
+        {task.can_claim && !cancelled && (
           <button
             className={button + " bg-primary text-primary-foreground"}
             disabled={busy || locked}
@@ -1022,7 +1274,7 @@ function TaskCard({
                 actorId={actorId}
                 actionId={task.action_id}
                 readOnly={!canExecute}
-                allowReviewInReadOnly={!task.cancelled}
+                allowReviewInReadOnly={!cancelled}
                 onEditing={(value) => {
                   setSubmissionEditing(value);
                   reportEditing("submission", value);

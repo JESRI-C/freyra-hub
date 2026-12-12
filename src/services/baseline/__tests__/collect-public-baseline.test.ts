@@ -1,7 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { collectPublicBaselineSources } from "../collect-public-baseline.server";
 import { baselineSha256, baselineSnapshotFromRow } from "../public-baseline-service";
-import type { PublicBaselineSource } from "../public-baseline-types";
+import type { PublicBaselineManifest, PublicBaselineSource } from "../public-baseline-types";
 import {
   makeManifest,
   PROJECT_ID,
@@ -43,9 +43,9 @@ vi.mock("../planting-polygon-sources.server", () => ({
   fetchPlantingPolygonSource: defaults.polygons,
 }));
 
-async function source(id: string): Promise<PublicBaselineSource> {
-  const manifest = await makeManifest();
-  const initial = manifest.sources.find((s) => s.id === id)!;
+async function source(id: string, fixture?: PublicBaselineManifest): Promise<PublicBaselineSource> {
+  const manifest = fixture ?? (await makeManifest());
+  const initial = structuredClone(manifest.sources.find((s) => s.id === id)!);
   const payload = { contextOnly: true, usableForProjectMeasurements: false };
   return {
     ...initial,
@@ -58,23 +58,36 @@ async function source(id: string): Promise<PublicBaselineSource> {
 }
 
 describe("authorized public baseline collection", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
   it("loads raster and nature server adapters through default collection and retains their results", async () => {
+    const network = vi.fn(async () => {
+      throw new Error("Unexpected external baseline request");
+    });
+    vi.stubGlobal("fetch", network);
     const manifest = await makeManifest();
-    const raster = await source("orthophoto-terrain");
-    defaults.dmi.mockResolvedValue(await source("dmi-historical"));
-    defaults.sentinel.mockResolvedValue(await source("sentinel-2-scenes"));
+    const fromFixture = (id: string) => source(id, manifest);
+    const raster = await fromFixture("orthophoto-terrain");
+    defaults.dmi.mockResolvedValue(await fromFixture("dmi-historical"));
+    defaults.sentinel.mockResolvedValue(await fromFixture("sentinel-2-scenes"));
     defaults.raster.mockResolvedValue(raster);
-    const nature = await source("water-plan-nature");
+    const nature = await fromFixture("water-plan-nature");
     defaults.nature.mockResolvedValue(nature);
-    const monitoring = await source("public-monitoring-stations");
+    const monitoring = await fromFixture("public-monitoring-stations");
     defaults.monitoring.mockResolvedValue(monitoring);
-    defaults.ortho.mockResolvedValue(await source("orthophoto-preview"));
-    defaults.polygons.mockImplementation((id: string) => source(id));
-    defaults.cadastral.mockResolvedValue(await source("cadastral-parcels"));
-    defaults.soil.mockResolvedValue(await source("soil-type"));
+    defaults.ortho.mockResolvedValue(await fromFixture("orthophoto-preview"));
+    defaults.polygons.mockImplementation(fromFixture);
+    defaults.cadastral.mockResolvedValue(await fromFixture("cadastral-parcels"));
+    defaults.soil.mockResolvedValue(await fromFixture("soil-type"));
     expect(defaults.raster).not.toHaveBeenCalled();
     expect(defaults.nature).not.toHaveBeenCalled();
     const collected = await collectPublicBaselineSources(manifest);
+    expect(network.mock.calls.length).toBe(0);
+    expect(defaults.polygons).toHaveBeenCalledTimes(3);
+    for (const id of ["planting-markblocks", "planting-lowland", "planting-woodland"]) {
+      expect(defaults.polygons).toHaveBeenCalledWith(id, defaults.raster.mock.calls[0][0]);
+      expect(collected.sources.find((s) => s.id === id)).toEqual(await fromFixture(id));
+    }
     expect(defaults.raster).toHaveBeenCalledTimes(1);
     expect(defaults.cadastral).toHaveBeenCalledTimes(1);
     expect(defaults.soil).toHaveBeenCalledTimes(1);

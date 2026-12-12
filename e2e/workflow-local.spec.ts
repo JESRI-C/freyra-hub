@@ -1,11 +1,196 @@
 import { expect, test, type Dialog, type Locator, type Page, type Route } from "@playwright/test";
-import { createClient } from "@supabase/supabase-js";
-import { createHash } from "node:crypto";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile } from "node:fs/promises";
-import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
-import { fixture, login } from "./disposable-local-fixture";
-import { syntheticPhoto } from "./synthetic-photo";
+import { isDeepStrictEqual } from "node:util";
+import { checkWorkflowReport } from "./check-workflow-report";
+import { fixture, login, type FixtureActor, type LocalFixture } from "./disposable-local-fixture";
+import { syntheticPhoto, syntheticFieldJpeg } from "./synthetic-photo";
 import { readZip } from "./read-zip";
+
+async function localActor(data: LocalFixture, actor: FixtureActor) {
+  if (!actor?.email?.endsWith("@example.test") || !actor.id || !actor.password)
+    throw new Error("A synthetic local account is required.");
+  const client = createClient(data.api.url, data.api.anonKey, {
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+  });
+  const login = await client.auth.signInWithPassword({
+    email: actor.email,
+    password: actor.password,
+  });
+  if (login.error || !login.data.session || login.data.user.id !== actor.id)
+    throw new Error("Synthetic account authentication failed.");
+  return client;
+}
+
+async function verifyPrivateOriginal(
+  data: LocalFixture,
+  worker: SupabaseClient,
+  upload: { id: string; storage_path: string },
+  expectedHash: string,
+) {
+  const { projectId, actionId } = data.workflow;
+  const path = upload.storage_path;
+  if (path !== `${projectId}/field-uploads/${upload.id}/original`)
+    throw new Error("Unexpected synthetic original location.");
+  const readRows = (client: SupabaseClient) =>
+    Promise.all([
+      client.from("projects").select("id").eq("id", projectId),
+      client.from("actions").select("id").eq("project_id", projectId).eq("id", actionId),
+      client.from("field_photo_uploads").select("id").eq("id", upload.id),
+    ]);
+  const permitted = await readRows(worker);
+  if (!permitted.every((result) => !result.error && result.data.length === 1))
+    throw new Error("The employee could not read the synthetic case, job and photo record.");
+  // Use the same authenticated Storage API for both actors. A signed URL would
+  // carry its own permission and cannot demonstrate per-user isolation.
+  const original = await worker.storage.from("project-media").download(path);
+  if (
+    original.error ||
+    createHash("sha256")
+      .update(new Uint8Array(await original.data.arrayBuffer()))
+      .digest("hex") !== expectedHash
+  )
+    throw new Error("The employee could not retrieve the exact synthetic original.");
+
+  if (
+    [data.field, data.manager, data.registryAdmin].some((actor) => actor.id === data.outsider?.id)
+  )
+    throw new Error("The outsider must be an independent synthetic account.");
+  const outsider = await localActor(data, data.outsider);
+  try {
+    const hidden = await readRows(outsider);
+    if (!hidden.every((result) => !result.error && result.data.length === 0))
+      throw new Error("The synthetic case, job and photo record must be hidden from the outsider.");
+    const denied = await outsider.storage.from("project-media").download(path);
+    // Storage may mask an inaccessible object as missing, including an API
+    // status of 404 inside an HTTP 400 response. Network failures never pass.
+    const error = denied.error;
+    if (
+      denied.data !== null ||
+      error?.name !== "StorageApiError" ||
+      !(
+        error.status === 403 ||
+        error.status === 404 ||
+        (error.status === 400 &&
+          ["403", "404", "AccessDenied", "NoSuchKey"].includes(String(error.statusCode)))
+      )
+    )
+      throw new Error("Private Storage must explicitly deny the outsider access to the original.");
+  } finally {
+    await outsider.auth.signOut({ scope: "local" });
+  }
+  const anonymous = createClient(data.api.url, data.api.anonKey, {
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+  });
+  const loggedOut = await readRows(anonymous);
+  if (!loggedOut.every(({ data, error }) => (error ? error.code === "42501" : data?.length === 0)))
+    throw new Error("Synthetic case data must not be readable without a session.");
+  const guest = await anonymous.storage.from("project-media").download(path);
+  if (
+    guest.data !== null ||
+    guest.error?.name !== "StorageApiError" ||
+    !(
+      [401, 403, 404].includes(Number(guest.error.status)) ||
+      (guest.error.status === 400 &&
+        ["401", "403", "404", "NoSuchKey", "AccessDenied"].includes(String(guest.error.statusCode)))
+    )
+  )
+    throw new Error("Private Storage must explicitly deny an anonymous original download.");
+  console.info("workflow checkpoint: case and original denied to outsider and signed-out reader");
+}
+
+async function checkSelfReview(worker: SupabaseClient, data: LocalFixture) {
+  const { actionId, projectId, organizationId } = data.workflow;
+  const scope = { action_id: actionId, project_id: projectId, organization_id: organizationId };
+  const packet = await worker
+    .from("work_order_submission_versions")
+    .select("id,plan_version_id,assignment_version_id,execution_revision_id,created_by")
+    .match(scope)
+    .eq("version", 1)
+    .single();
+  if (packet.error || packet.data.created_by !== data.field.id)
+    throw new Error("The employee must be the author of the first synthetic packet.");
+  const current = async () => {
+    const row = await worker
+      .from("work_order_lifecycle_versions")
+      .select("id,status,version,submission_version_id")
+      .match(scope)
+      .order("version", { ascending: false })
+      .limit(1)
+      .single();
+    if (row.error) throw new Error("Synthetic submission state unavailable.");
+    return row.data;
+  };
+  const submitted = await current();
+  expect(submitted).toMatchObject({ status: "submitted", submission_version_id: packet.data.id });
+  const decision = await worker.rpc("mutate_work_order_lifecycle", {
+    p_action_id: actionId,
+    p_project_id: projectId,
+    p_organization_id: organizationId,
+    p_expected_version: submitted.version,
+    p_request_id: randomUUID(),
+    p_values: {
+      operation: "review",
+      targetStatus: "approved",
+      submissionVersionId: packet.data.id,
+      planVersionId: packet.data.plan_version_id,
+      assignmentVersionId: packet.data.assignment_version_id,
+      executionRevisionId: packet.data.execution_revision_id,
+      reviewScope: "execution_and_documentation",
+      reason: "Syntetisk kontrol af adskillelse mellem egen udførelse og godkendelse.",
+    },
+  });
+  expect(decision.error?.code).toBe("42501");
+  expect(await current()).toEqual(submitted);
+  console.info("workflow checkpoint: self-approval denied and submission unchanged");
+}
+
+async function otherJobs(worker: SupabaseClient, data: LocalFixture) {
+  const { actionId, projectId } = data.workflow;
+  const jobs = await worker
+    .from("actions")
+    .select("*")
+    .eq("project_id", projectId)
+    .neq("id", actionId)
+    .order("id");
+  if (jobs.error || !jobs.data.some((job) => job.id === data.startActionId))
+    throw new Error("The independent synthetic job must be visible for comparison.");
+  // These histories are append-only. Compare their identities before and after
+  // this flow, independently of any changes made by earlier planning tests.
+  const histories = await Promise.all(
+    [
+      "work_order_lifecycle_versions",
+      "work_order_plan_versions",
+      "work_order_assignment_versions",
+      "work_order_time_versions",
+      "work_order_material_versions",
+      "work_order_visit_results",
+      "work_order_submission_versions",
+      "work_order_evidence_versions",
+      "field_job_versions",
+    ].map(async (table) => {
+      const rows = await worker
+        .from(table)
+        .select("id,action_id")
+        .eq("project_id", projectId)
+        .neq("action_id", actionId)
+        .order("id");
+      if (rows.error) throw new Error("Could not compare synthetic job histories.");
+      return rows.data;
+    }),
+  );
+  if (!histories[0].some((row) => row.action_id === data.startActionId))
+    throw new Error("The independent synthetic job must have a visible history.");
+  const photos = await worker
+    .from("field_photo_uploads")
+    .select("id,captured_action_id,received_at,payload")
+    .eq("project_id", projectId)
+    .neq("captured_action_id", actionId)
+    .order("id");
+  if (photos.error) throw new Error("Could not compare synthetic photo records.");
+  return { jobs: jobs.data, histories, photos: photos.data };
+}
 
 async function myJob(page: Page, actionId: string) {
   await page.goto(`/opgaver?job=${encodeURIComponent(actionId)}`);
@@ -14,6 +199,166 @@ async function myJob(page: Page, actionId: string) {
   });
   await expect(card).toBeVisible();
   return card;
+}
+
+async function switchAccountsWithPendingDrafts(
+  page: Page,
+  data: LocalFixture,
+  queue: Locator,
+  jobs: Locator,
+) {
+  const fieldPage = page.url();
+  const context = page.context();
+  const send = queue.getByRole("checkbox", { name: /^Send automatisk for mine gemte sager/ });
+  const prepare = page.getByRole("button", { name: "Klargør sagen til offlinebrug", exact: true });
+  const signOut = async () => {
+    await page.getByRole("link", { name: "Dashboard og login", exact: true }).click();
+    const response = page.waitForResponse(
+      (r) =>
+        r.url().startsWith(data.api.url + "/auth/v1/logout") && r.request().method() === "POST",
+    );
+    await page.getByTitle("Log ud", { exact: true }).click();
+    expect((await response).ok()).toBe(true);
+    await expect(page).toHaveURL(/\/login(?:\?|$)/);
+  };
+  await send.uncheck();
+  await expect(send).not.toBeChecked();
+  await context.setOffline(false);
+  await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(true);
+  await signOut();
+  await login(page, data.manager, data.organization);
+  await page.goto(fieldPage);
+  await expect(prepare).toBeEnabled();
+  await expect(queue).toHaveCount(0);
+  await prepare.click();
+  await expect(page.getByText(/^Sagen og programfilerne er gemt til feltbrug\./)).toBeVisible({
+    timeout: 150_000,
+  });
+  const checkEmpty = async () => {
+    await expect(queue.getByRole("heading", { name: /^Telefonens kø · 0 afventer/ })).toBeVisible();
+    await expect(queue.getByRole("listitem")).toHaveCount(0);
+    await expect(queue.getByRole("button", { name: "Hent original", exact: true })).toHaveCount(0);
+    const selector = jobs.getByLabel("Jobkort i opgavepakken", { exact: true });
+    await selector.selectOption(data.workflow.cardIds[0]);
+    await expect(jobs.getByLabel(/Forhold på stedet.*nødvendigt/)).toHaveValue("");
+    await selector.selectOption(data.workflow.cardIds[1]);
+    await expect(jobs.getByLabel(/Antal.*nødvendigt/)).toHaveValue("");
+    await expect(jobs.getByLabel(/Kontrolleret.*nødvendigt/)).toHaveValue("");
+  };
+  await checkEmpty();
+  await context.setOffline(true);
+  expect((await page.reload({ waitUntil: "domcontentloaded" }))?.fromServiceWorker()).toBe(true);
+  await checkEmpty();
+  await context.setOffline(false);
+  await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(true);
+  await signOut();
+  await login(page, data.field, data.organization);
+  await page.goto(fieldPage);
+  await expect(prepare).toBeEnabled();
+  await expect(queue).toHaveCount(0);
+  // App logout signs out the actor's other sessions too. Make a fresh independent observer.
+  const observer = await localActor(data, data.field);
+  for (const [table, column] of [
+    ["field_photo_uploads", "captured_action_id"],
+    ["field_job_versions", "action_id"],
+  ]) {
+    const result = await observer
+      .from(table)
+      .select("id")
+      .eq("project_id", data.workflow.projectId)
+      .eq(column, data.workflow.actionId);
+    if (result.error || result.data.length !== 0)
+      throw new Error("A pending draft was transferred before its owner resumed.");
+  }
+  console.info(
+    "workflow checkpoint: manager saw no employee drafts on the same phone online or offline",
+  );
+  return observer;
+}
+
+async function retryPhotoAfterLostReceipt(
+  page: Page,
+  photo: Locator,
+  api: string,
+  expectedHash: string,
+  expectedBytes: number,
+) {
+  const context = page.context();
+  const chunkSize = 6 * 1024 * 1024;
+  expect(expectedBytes).toBeGreaterThan(chunkSize);
+  expect(expectedBytes).toBeLessThan(2 * chunkSize);
+  const tus = (url: URL) =>
+    url.origin === api && url.pathname.startsWith("/storage/v1/upload/resumable/");
+  let interrupted: string | undefined;
+  let confirmedOffset = false;
+  let resumed = false;
+  const dropChunk = async (route: Route) => {
+    const request = route.request();
+    if (
+      request.method() === "PATCH" &&
+      !interrupted &&
+      Number(request.headers()["upload-offset"]) === chunkSize
+    ) {
+      interrupted = request.url();
+      await route.abort("connectionreset");
+      return;
+    }
+    await route.continue();
+  };
+  const observeResume = (response: import("@playwright/test").Response) => {
+    if (!interrupted || response.url() !== interrupted || !response.ok()) return;
+    const method = response.request().method();
+    const offset = Number(response.headers()["upload-offset"]);
+    if (method === "HEAD" && offset === chunkSize) confirmedOffset = true;
+    if (
+      method === "PATCH" &&
+      confirmedOffset &&
+      offset === expectedBytes &&
+      Number(response.request().headers()["upload-offset"]) === chunkSize
+    )
+      resumed = true;
+  };
+  const pattern = `${api}/rest/v1/rpc/finalize_field_photo_upload*`;
+  let lostUploadId: string | undefined;
+  const interrupt = async (route: Route) => {
+    if (route.request().method() !== "POST" || lostUploadId) return route.continue();
+    const response = await route.fetch();
+    // The pre-upload probe can legitimately return P0002. Lose only the
+    // successful response after the real server has received the original.
+    if (!response.ok()) return route.fulfill({ response });
+    lostUploadId = route.request().postDataJSON().p_upload_id;
+    await route.abort("failed");
+  };
+  context.on("response", observeResume);
+  await context.route(tus, dropChunk);
+  await context.route(pattern, interrupt);
+  try {
+    // Reopening the case unlocks the original user's queue and restarts delivery.
+    await page.getByRole("button", { name: "Klargør sagen til offlinebrug", exact: true }).click();
+    await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(true);
+    await expect.poll(() => resumed, { timeout: 90_000 }).toBe(true);
+    console.info(
+      "workflow checkpoint: interrupted photo resumed from the confirmed six MiB offset",
+    );
+    await expect.poll(() => lostUploadId, { timeout: 90_000 }).toBeTruthy();
+    const retry = photo.getByRole("button", { name: "Prøv samme registrering igen", exact: true });
+    await expect(retry).toBeVisible();
+    const [download] = await Promise.all([
+      page.waitForEvent("download"),
+      photo.getByRole("button", { name: "Hent original", exact: true }).click(),
+    ]);
+    expect(
+      createHash("sha256")
+        .update(await readFile(await download.path()))
+        .digest("hex"),
+    ).toBe(expectedHash);
+    await retry.click();
+    return lostUploadId;
+  } finally {
+    await context.unroute(pattern, interrupt);
+    await context.unroute(tus, dropChunk);
+    context.off("response", observeResume);
+  }
 }
 
 async function retryUsageAfterLostResponse(
@@ -84,21 +429,19 @@ test("employee corrects a returned job from the map and a separate manager appro
     new Date(),
   );
   const { actionId, projectId, cardIds } = data.workflow;
-  const photo = syntheticPhoto();
+  const tile = syntheticPhoto();
+  const photo = await syntheticFieldJpeg("overview");
+  const secondPhoto = await syntheticFieldJpeg("correction");
+  const secondSha256 = createHash("sha256").update(secondPhoto).digest("hex");
   const sha256 = createHash("sha256").update(photo).digest("hex");
-  const worker = createClient(data.api.url, data.api.anonKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
-  const signedIn = await worker.auth.signInWithPassword({
-    email: data.field.email,
-    password: data.field.password,
-  });
-  if (signedIn.error) throw new Error("Synthetic worker API login failed.");
+  expect(secondSha256).not.toBe(sha256);
+  let worker = await localActor(data, data.field);
+  const initialOtherJobs = await otherJobs(worker, data);
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.setViewportSize({ width: 390, height: 844 });
   await page.route("https://*.tile.openstreetmap.org/**", (route) =>
-    route.fulfill({ status: 200, contentType: "image/png", body: photo }),
+    route.fulfill({ status: 200, contentType: "image/png", body: tile }),
   );
   await login(page, data.field, data.organization);
   await page.goto("/opgaver");
@@ -166,6 +509,16 @@ test("employee corrects a returned job from the map and a separate manager appro
   await expect(page.getByText(/^Sagen og programfilerne er gemt til feltbrug\./)).toBeVisible({
     timeout: 150_000,
   });
+  // The SPA can enter /felt from an uncontrolled /opgaver document. Its
+  // registration must be active before going offline, even on first use.
+  await page.waitForFunction(async () => {
+    const registration = await navigator.serviceWorker.getRegistration(location.href);
+    return (
+      registration?.active?.state === "activated" &&
+      new URL(registration.scope).pathname === "/felt" &&
+      new URL(registration.active.scriptURL).pathname === "/field-sw.js"
+    );
+  });
   const photos = page.getByRole("region", { name: "Feltfotos på telefonen", exact: true });
   const jobs = page.getByRole("region", { name: "Jobkort på telefonen", exact: true });
   await page.context().setOffline(true);
@@ -174,7 +527,7 @@ test("employee corrects a returned job from the map and a separate manager appro
   await expect(photos.getByLabel("Tag originalfoto til feltkøen", { exact: true })).toBeEnabled();
   await photos
     .getByLabel("Tag originalfoto til feltkøen", { exact: true })
-    .setInputFiles({ name: "syntetisk-arbejdsfoto.png", mimeType: "image/png", buffer: photo });
+    .setInputFiles({ name: "syntetisk-arbejdsfoto.jpg", mimeType: "image/jpeg", buffer: photo });
   await expect(photos.getByRole("status")).toContainText("1 af 1 originaler er gemt på telefonen.");
   console.info("workflow checkpoint: original photo saved locally");
   const selector = jobs.getByLabel("Jobkort i opgavepakken", { exact: true });
@@ -212,8 +565,39 @@ test("employee corrects a returned job from the map and a separate manager appro
   expect(offlineCards.error).toBeNull();
   expect(offlinePhotos.data).toHaveLength(0);
   expect(offlineCards.data).toHaveLength(0);
-  await page.context().setOffline(false);
-  await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(true);
+
+  const queue = page.getByRole("region", { name: "Telefonens feltkø", exact: true });
+  const pending = queue.getByRole("heading", { name: /^Telefonens kø · 3 afventer/ });
+  await expect(pending).toBeVisible();
+  const reopened = await page.reload({ waitUntil: "domcontentloaded" });
+  expect(reopened?.fromServiceWorker()).toBe(true);
+  expect(await page.evaluate(() => navigator.onLine)).toBe(false);
+  await expect(pending).toBeVisible();
+  await expect(jobs.getByRole("combobox", { name: /^Opgave/ })).toHaveValue(actionId);
+  await expect(photos.getByRole("radio", { name: /Opgaven:/ })).toBeChecked();
+  const queuedPhoto = queue.getByRole("listitem").filter({ hasText: "syntetisk-arbejdsfoto" });
+  await expect(queuedPhoto).toHaveCount(1);
+  await expect(
+    queuedPhoto.getByRole("button", { name: "Hent original", exact: true }),
+  ).toBeVisible();
+  await selector.selectOption(cardIds[0]);
+  await expect(jobs.getByLabel(/Forhold på stedet.*nødvendigt/)).toHaveValue(
+    "Syntetisk registrering af arbejdsstedets forhold",
+  );
+  await selector.selectOption(cardIds[1]);
+  await expect(jobs.getByLabel(/Antal.*nødvendigt/)).toHaveValue("0");
+  await expect(jobs.getByLabel(/Kontrolleret.*nødvendigt/)).toHaveValue("false");
+  console.info("workflow checkpoint: offline reload restored the job, original and both cards");
+
+  await worker.auth.signOut({ scope: "local" });
+  worker = await switchAccountsWithPendingDrafts(page, data, queue, jobs);
+  const lostUploadId = await retryPhotoAfterLostReceipt(
+    page,
+    queuedPhoto,
+    data.api.url,
+    sha256,
+    photo.length,
+  );
 
   await expect
     .poll(
@@ -231,12 +615,14 @@ test("employee corrects a returned job from the map and a separate manager appro
     .toBe(1);
   const uploaded = await worker
     .from("field_photo_uploads")
-    .select("id")
+    .select("id,storage_path")
     .eq("project_id", projectId)
     .eq("captured_action_id", actionId)
     .single();
   if (uploaded.error) throw new Error("Synthetic original identity missing.");
   const uploadId = uploaded.data.id;
+  if (uploadId !== lostUploadId)
+    throw new Error("Photo retry changed the synthetic upload identity.");
   await expect
     .poll(
       async () => {
@@ -251,6 +637,7 @@ test("employee corrects a returned job from the map and a separate manager appro
       { timeout: 90_000 },
     )
     .toMatchObject({ status: "verified", sha256 });
+  await verifyPrivateOriginal(data, worker, uploaded.data, sha256);
   await expect
     .poll(async () => {
       const result = await worker
@@ -271,6 +658,12 @@ test("employee corrects a returned job from the map and a separate manager appro
   expect(records.data.some((row) => row.values.count === 0 && row.values.checked === false)).toBe(
     true,
   );
+  await expect(queue.getByRole("heading", { name: /^Telefonens kø · 0 afventer/ })).toBeVisible();
+  await expect(queuedPhoto).toBeVisible();
+  await expect(queuedPhoto.getByRole("button", { name: "Hent original", exact: true })).toHaveCount(
+    0,
+  );
+  console.info("workflow checkpoint: lost photo receipt recovered with one verified upload");
 
   let task = await myJob(page, actionId);
   await task
@@ -417,15 +810,32 @@ test("employee corrects a returned job from the map and a separate manager appro
     task.getByRole("button", { name: "Godkend denne aflevering", exact: true }),
   ).toHaveCount(0);
 
+  await checkSelfReview(worker, data);
   const leaderContext = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   try {
     const leader = await leaderContext.newPage();
     leader.on("pageerror", (error) => errors.push(error.message));
     await login(leader, data.manager, data.organization);
     const reviewUrl = `/app/projects/${projectId}?tab=handlinger&task=${actionId}&work=submission`;
-    const returnReason = "Præcisér, hvilken stedkontrol originalfotoet dokumenterer.";
-    const correctedEvidence = "Originalfotoet dokumenterer den syntetiske stedkontrol i jobkortet.";
+    const returnReason =
+      "Tilføj et særskilt originalfoto fra stedkontrollen, så begge jobkort er dokumenteret.";
+    const correctedEvidence =
+      "Det nye originalfoto dokumenterer den syntetiske stedkontrol i jobkortet.";
     await leader.goto(reviewUrl);
+    const manager = await localActor(data, data.manager);
+    try {
+      const received = await manager.storage
+        .from("project-media")
+        .download(uploaded.data.storage_path);
+      if (received.error) throw new Error("Manager could not review the submitted original.");
+      expect(
+        createHash("sha256")
+          .update(new Uint8Array(await received.data.arrayBuffer()))
+          .digest("hex"),
+      ).toBe(sha256);
+    } finally {
+      await manager.auth.signOut({ scope: "local" });
+    }
     await leader.getByRole("button", { name: "Returnér med mangler", exact: true }).click();
     await leader
       .getByLabel("Gennemgået omfang, resultat og eventuelle mangler", { exact: true })
@@ -442,20 +852,97 @@ test("employee corrects a returned job from the map and a separate manager appro
     await task.getByRole("button", { name: "Genåbn til rettelse", exact: true }).click();
     await task
       .getByLabel("Begrundelse for afleveringshandlingen", { exact: true })
-      .fill("Præciserer koblingen mellem stedkontrol og originalfoto.");
+      .fill("Tilføjer en ny original til stedkontrollen og bevarer den første aflevering.");
     await task.getByRole("button", { name: "Gem afleveringshandling", exact: true }).click();
     await expect(
       task.getByRole("heading", { name: "Ret den genåbnede aflevering", exact: true }),
     ).toBeVisible();
+    await task.getByRole("link", { name: "Fotos og jobkort på opgaven", exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`/felt\\?.*task=${actionId}`));
+    await page.getByRole("button", { name: "Opdater sagen til offlinebrug", exact: true }).click();
+    await expect(page.getByText(/^Sagen og programfilerne er gemt til feltbrug\./)).toBeVisible({
+      timeout: 150_000,
+    });
+    await expect(photos.getByRole("radio", { name: /Opgaven:/ })).toBeChecked();
+    const input = photos.getByLabel("Tag originalfoto til feltkøen", { exact: true });
+    await expect(input).toBeEnabled();
+    await input.setInputFiles({
+      name: "syntetisk-rettelse.jpg",
+      mimeType: "image/jpeg",
+      buffer: secondPhoto,
+    });
+    await expect(photos.getByRole("status")).toContainText(
+      "1 af 1 originaler er gemt på telefonen.",
+    );
+    await expect(queue.getByRole("listitem").filter({ hasText: "syntetisk-rettelse" })).toHaveCount(
+      1,
+    );
+    await expect(queue.getByRole("heading", { name: /^Telefonens kø · 0 afventer/ })).toBeVisible({
+      timeout: 90_000,
+    });
+    const afterCorrection = await worker
+      .from("field_photo_uploads")
+      .select("id,storage_path,received_at,payload")
+      .eq("project_id", projectId)
+      .eq("captured_action_id", actionId);
+    if (
+      afterCorrection.error ||
+      afterCorrection.data.length !== 2 ||
+      !afterCorrection.data.every((row) => row.received_at)
+    )
+      throw new Error("Two completed synthetic originals required.");
+    const second = afterCorrection.data.find((row) => row.id !== uploadId);
+    if (!second || second.payload.sha256 !== secondSha256)
+      throw new Error("Corrected synthetic original is missing.");
+    const secondUploadId = second.id;
+    const receipts = await worker
+      .from("field_photo_receipts")
+      .select("upload_id,sha256,status")
+      .in("upload_id", [uploadId, secondUploadId]);
+    expect(receipts.error).toBeNull();
+    expect(receipts.data).toHaveLength(2);
+    expect(receipts.data).toEqual(
+      expect.arrayContaining([
+        { upload_id: uploadId, sha256, status: "verified" },
+        { upload_id: secondUploadId, sha256: secondSha256, status: "verified" },
+      ]),
+    );
+    await verifyPrivateOriginal(data, worker, second, secondSha256);
+    console.info("workflow checkpoint: corrected job has exactly two distinct verified originals");
+    task = await myJob(page, actionId);
     const documentation = task.locator("summary").filter({ hasText: /^Dokumentation$/ });
     if (!(await documentation.evaluate((summary) => summary.closest("details")?.open))) {
       await documentation.click();
     }
     const correction = task.getByRole("region", { name: "Opgavens dokumentation", exact: true });
-    await correction.getByRole("button", { name: "Ret kobling", exact: true }).first().click();
+    const originalSite = correction.getByRole("article").filter({
+      has: page.getByRole("heading", {
+        name: "Syntetisk stedkontrol · kobling version 1",
+        exact: true,
+      }),
+    });
+    await originalSite.getByRole("button", { name: "Ret kobling", exact: true }).click();
+    const siteRecord = records.data.find((row) => row.values.condition);
+    if (!siteRecord) throw new Error("Synthetic site observation unavailable.");
+    await expect(correction.getByRole("combobox", { name: /^Gemt feltregistrering/ })).toHaveValue(
+      siteRecord.id,
+    );
+    await correction
+      .getByRole("combobox", { name: /^Verificeret originalfoto/ })
+      .selectOption(secondUploadId);
     await correction.getByLabel("Begrundelse", { exact: true }).fill(correctedEvidence);
     await correction.getByRole("button", { name: "Gem dokumentation", exact: true }).click();
     await expect(correction.getByText(correctedEvidence, { exact: true })).toBeVisible();
+    await expect(
+      correction.getByRole("heading", {
+        name: "Syntetisk stedkontrol · kobling version 2",
+        exact: true,
+      }),
+    ).toBeVisible();
+    await expect(originalSite).toBeVisible();
+    await expect(
+      originalSite.getByRole("button", { name: "Ret kobling", exact: true }),
+    ).toHaveCount(0);
     await task.getByRole("button", { name: "Gå til status og logbog", exact: true }).click();
     status = task.getByRole("region", { name: "Operationel status og logbog", exact: true });
     await status.getByRole("button", { name: "Bekræft udført", exact: true }).click();
@@ -523,28 +1010,6 @@ test("employee corrects a returned job from the map and a separate manager appro
     const pdf = await download;
     const file = await pdf.path();
     if (!file) throw new Error("Synthetic report PDF was not downloaded.");
-    const bytes = new Uint8Array(await readFile(file));
-    const loading = getDocument({ data: bytes, useSystemFonts: false });
-    const document = await loading.promise;
-    let text = "";
-    try {
-      for (let index = 1; index <= document.numPages; index++) {
-        const content = await (await document.getPage(index)).getTextContent();
-        text += content.items.map((item) => ("str" in item ? item.str : "")).join(" ");
-      }
-    } finally {
-      await loading.destroy();
-    }
-    expect(text).toContain("Syntetisk dokumentationsjob");
-    expect(text).toContain("Fiktiv feltkunde");
-    expect(text).toContain("Fiktiv feltkontakt");
-    expect(text).toContain("FIKTIV-FELT-REF");
-    expect(text).toContain("Syntetisk stedkontrol");
-    expect(text).toContain("Syntetisk afslutningskontrol");
-    expect(text).toMatch(/Antal:\s*0/);
-    expect(text).toMatch(/Kontrolleret:\s*Nej/);
-    expect(text).toMatch(/Syntetiske prøvedata/i);
-    expect(text.replace(/\s/g, "")).toContain(sha256);
     const zipReady = leader.waitForEvent("download");
     await leader
       .getByRole("button", { name: "Hent ZIP med verificerede originalfotos", exact: true })
@@ -552,12 +1017,19 @@ test("employee corrects a returned job from the map and a separate manager appro
     const zip = await zipReady;
     const zipPath = await zip.path();
     if (!zipPath) throw new Error("Synthetic originals ZIP was not downloaded.");
-    const originals = readZip(await readFile(zipPath));
-    expect(
-      [...originals.values()].some(
-        (bytes) => createHash("sha256").update(bytes).digest("hex") === sha256,
-      ),
-    ).toBe(true);
+    await checkWorkflowReport({
+      worker,
+      data,
+      uploadId,
+      sha256,
+      secondUploadId,
+      secondSha256,
+      recordIds: records.data.map((row) => row.id),
+      correctedEvidence,
+      pdf: await readFile(file),
+      files: readZip(await readFile(zipPath)),
+    });
+    console.info("workflow checkpoint: approval, PDF and all ZIP entries match submission two");
     await mkdir("tmp/planning-e2e/screens", { recursive: true });
     await leader.screenshot({
       path: "tmp/planning-e2e/screens/workflow-report.png",
@@ -572,5 +1044,8 @@ test("employee corrects a returned job from the map and a separate manager appro
     true,
   );
   expect(errors).toEqual([]);
+  if (!isDeepStrictEqual(initialOtherJobs, await otherJobs(worker, data)))
+    throw new Error("Another synthetic job or its history changed during the workflow.");
+  console.info("workflow checkpoint: other jobs and version histories unchanged");
   await worker.auth.signOut({ scope: "local" });
 });

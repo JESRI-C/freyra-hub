@@ -249,6 +249,149 @@ afterEach(async () => {
   cache.clear();
   host.remove();
 });
+describe("next step on the mobile job card", () => {
+  const personal = { ...task, assignment_mode: "person", can_claim: false, can_execute: true };
+  const heading = () => host.querySelector('[aria-label="Udfør og aflever"] h3');
+
+  it("rechecks the selected job and keeps the handoff visible after it leaves the active filter", async () => {
+    let done = false;
+    m.load.mockImplementation(async ({ data }) => ({
+      items: data.filter === "active" && done ? [] : [{ ...personal, task_status: "started" }],
+      nextAfterActionId: null,
+    }));
+    m.loadLink.mockResolvedValue({ ...personal, task_status: "performed" });
+    await render();
+    await click("Aktive");
+    const open = [...host.querySelectorAll("button")].find((b) => b.textContent === "Åbn opgave")!;
+    expect(open.getAttribute("aria-label")).toBeNull();
+    expect(document.getElementById(open.getAttribute("aria-describedby")!)?.textContent).toBe(
+      personal.plan.title,
+    );
+    await openTask();
+    expect(m.loadLink).not.toHaveBeenCalled();
+    done = true;
+    await click("Opdater opgaver");
+    await flush();
+    expect(m.loadLink).toHaveBeenCalledWith({
+      data: { expectedActorId: personal.user_id, actionId: personal.action_id },
+    });
+    expect(heading()?.textContent).toBe("Klargør aflevering");
+    await click("Gå til aflevering");
+    expect(host.querySelector("[data-submission-task]")?.getAttribute("data-submission-task")).toBe(
+      personal.action_id,
+    );
+    await click("← Tilbage til opgavelisten");
+    expect(host.textContent).toContain("Du har ingen opgaver med den valgte status");
+    expect(host.textContent).not.toContain(personal.plan.title);
+  });
+
+  it.each([null, { ...personal, action_id: id(81) }, { ...personal, user_id: id(82) }])(
+    "never restores a stale or unrelated job when filtered access disappears (%#)",
+    async (result) => {
+      m.load.mockResolvedValue({ items: [personal], nextAfterActionId: null });
+      m.loadLink.mockResolvedValue(result);
+      await render();
+      await click("Aktive");
+      await openTask();
+      m.load.mockResolvedValue({ items: [], nextAfterActionId: null });
+      await click("Opdater opgaver");
+      await flush();
+      expect(host.textContent).toContain("Opgaven vises ikke længere i dette udvalg");
+      expect(host.textContent).not.toContain(personal.plan.title);
+      expect(host.querySelector("article")).toBeNull();
+    },
+  );
+
+  it.each([
+    ["assigned", "Registrér start", "Gå til status og logbog", "Status og logbog"],
+    ["started", "Følg arbejdet", "Gå til status og logbog", "Status og logbog"],
+    ["returned", "Se hvad du skal rette", "Gå til aflevering", "Aflevering og historik"],
+    ["reopened", "Se hvad du skal rette", "Gå til aflevering", "Aflevering og historik"],
+    ["performed", "Klargør aflevering", "Gå til aflevering", "Aflevering og historik"],
+  ] as const)(
+    "opens and focuses the right panel for %s without claiming or recording the work",
+    async (status, title, action, summary) => {
+      m.load.mockResolvedValue({
+        items: [{ ...personal, task_status: status }],
+        nextAfterActionId: null,
+      });
+      await render();
+      expect(heading()).toBeNull();
+      await openTask();
+      expect(document.activeElement).toBe(host.querySelector("article h2"));
+      expect(heading()?.textContent).toBe(title);
+      expect(heading()?.parentElement?.querySelector("button")?.textContent).toBe(action);
+      expect(host.querySelector('a[href="/felt"]')).toBeNull();
+      expect(host.querySelector("details[open]")).toBeNull();
+      await click(action);
+      const focusedPanel = host.querySelector("details[open] summary");
+      expect(focusedPanel?.textContent).toBe(summary);
+      expect(document.activeElement).toBe(focusedPanel);
+      expect(m.claim).not.toHaveBeenCalled();
+    },
+  );
+
+  it("promotes a single scoped camera link only after field access for this job is confirmed", async () => {
+    let confirm!: () => void;
+    m.fieldAccess.mockReturnValueOnce(
+      new Promise((resolve) => {
+        confirm = () =>
+          resolve({ userId: task.user_id, projectId: task.project_id, canContribute: true });
+      }),
+    );
+    m.load.mockResolvedValue({
+      items: [{ ...personal, task_status: "started" }],
+      nextAfterActionId: null,
+    });
+    await render();
+    await openTask();
+    expect(host.querySelector('a[href="/felt"]')).toBeNull();
+    await act(async () => confirm());
+    await flush();
+    expect(heading()?.textContent).toBe("Dokumentér arbejdet");
+    const link = heading()?.parentElement?.querySelector('a[href="/felt"]');
+    expect(host.querySelectorAll('a[href="/felt"]')).toHaveLength(1);
+    expect(JSON.parse(link!.getAttribute("data-search")!)).toEqual({
+      project: task.project_id,
+      task: task.action_id,
+    });
+    await click("Gå til status og logbog");
+    await click("Synthetic edit status");
+    expect(link?.getAttribute("aria-disabled")).toBe("true");
+    await click("Synthetic cancel status");
+    expect(link?.getAttribute("href")).toBe("/felt");
+  });
+
+  it.each([
+    ["waiting", { task_status: "assigned", waiting_for_prerequisites: true }],
+    ["cancelled flag", { task_status: "started", cancelled: true }],
+    ["cancelled status", { task_status: "cancelled" }],
+  ] as const)(
+    "keeps instructions available without an active recommendation for %s",
+    async (_, flags) => {
+      m.loadLink.mockResolvedValue({ ...personal, ...flags });
+      await render(task.action_id);
+      expect(host.querySelector('[aria-label="Opgavens instruktion"]')?.textContent).toContain(
+        task.plan.instructions,
+      );
+      expect(heading()).toBeNull();
+      expect(host.textContent).not.toContain("Gå til aflevering");
+      expect(m.fieldAccess).not.toHaveBeenCalled();
+    },
+  );
+
+  it("does not suggest starting an assignment without instructions", async () => {
+    m.loadLink.mockResolvedValue({
+      ...personal,
+      task_status: "assigned",
+      plan: { ...task.plan, instructions: "  " },
+    });
+    await render(task.action_id);
+    expect(heading()).toBeNull();
+    expect(host.textContent).toContain("Kontakt projektansvarlig");
+  });
+});
+
 describe("mobile personal tasks", () => {
   it("loads the selected job's contact as read-only context", async () => {
     m.customerContext.mockResolvedValue({
@@ -559,7 +702,15 @@ describe("mobile personal tasks", () => {
   it("submits a title search with the selected status and clears it explicitly", async () => {
     await render();
     await click("Aktive");
+    const toggle = host.querySelector<HTMLButtonElement>('button[aria-label="Søg efter opgave"]')!;
     const input = host.querySelector<HTMLInputElement>('input[type="search"]')!;
+    expect(toggle.getAttribute("aria-controls")).toBe(input.form?.id);
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(input.form?.hidden).toBe(true);
+    await act(async () => toggle.click());
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(input.form?.hidden).toBe(false);
+    expect(document.activeElement).toBe(input);
     await act(async () => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
         input,
@@ -574,6 +725,14 @@ describe("mobile personal tasks", () => {
       filter: "active",
       search: "mobil",
     });
+    await act(async () => toggle.click());
+    expect(input.form?.hidden).toBe(true);
+    expect(host.textContent).toContain("Viser “mobil”");
+    expect(
+      [...host.querySelectorAll("button")]
+        .find((button) => button.textContent === "Ryd søgning")!
+        .closest("[hidden]"),
+    ).toBeNull();
     await openTask();
     await click("← Tilbage til opgavelisten");
     expect(host.querySelector<HTMLInputElement>('input[type="search"]')?.value).toBe("  mobil  ");

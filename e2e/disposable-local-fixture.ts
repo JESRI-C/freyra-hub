@@ -7,6 +7,7 @@ export type LocalFixture = {
   manager: FixtureActor;
   field: FixtureActor;
   registryAdmin: FixtureActor;
+  outsider: FixtureActor;
   collections: {
     customerId: string;
     customerName: string;
