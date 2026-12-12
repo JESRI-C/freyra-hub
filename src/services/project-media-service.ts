@@ -332,7 +332,8 @@ export async function listComparisonPhotos(
 export type WatercoursePhoto = Pick<
   ComparisonPhoto,
   "id" | "title" | "capturedAt" | "localCaptureDate" | "coordinates"
->;
+> &
+  Partial<Pick<ComparisonPhoto, "actionId" | "sha256" | "projectId">>;
 
 /** All photo categories can document a reach. Only the selected originals need signed URLs. */
 export async function listWatercoursePhotos(projectId: string): Promise<WatercoursePhoto[]> {

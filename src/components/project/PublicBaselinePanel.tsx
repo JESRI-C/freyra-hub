@@ -13,6 +13,7 @@ import type { Project } from "@/lib/supabase/types";
 import { validateProjectPolygon } from "@/services/geo-service";
 import { VerificationPlanPanel } from "./VerificationPlanPanel";
 import { BaselineSourceData } from "./BaselineSourceData";
+import { EnvironmentalLayers } from "@/components/maps/EnvironmentalLayers";
 
 const statusLabels: Record<string, string> = {
   complete: "Tilgængelig",
@@ -245,6 +246,9 @@ export function PublicBaselinePanel({
                   grundlag for faglig gennemgang.
                 </p>
               </div>
+              {!saved.isFetching && !versions.isError && (
+                <EnvironmentalLayers snapshot={snapshot} projectId={project.id} />
+              )}
               {snapshot.manifest.sources.map((source) => (
                 <div key={source.id} className="rounded border p-3 space-y-2">
                   <div className="flex justify-between gap-3 text-sm">

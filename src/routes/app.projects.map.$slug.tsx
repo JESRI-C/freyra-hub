@@ -1,4 +1,5 @@
 import { ReachMap } from "@/components/maps/ReachMap";
+import { useAuth } from "@/lib/auth";
 import { createFileRoute, notFound, Link } from "@tanstack/react-router";
 import { useSuspenseQuery, useQuery } from "@tanstack/react-query";
 import { useState, useMemo } from "react";
@@ -52,6 +53,7 @@ export const Route = createFileRoute("/app/projects/map/$slug")({
 
 function GeoMapPage() {
   const { slug } = Route.useParams();
+  const { user, orgId } = useAuth();
 
   const { data: project } = useSuspenseQuery({
     queryKey: ["project-by-slug", slug],
@@ -97,7 +99,7 @@ function GeoMapPage() {
 
   // Current public catalogue candidates use the server's saved canonical area.
   const natureGeoQuery = useQuery({
-    queryKey: ["nature-geo", projectId, project?.geometry_polygon],
+    queryKey: ["nature-geo", projectId, project?.geometry_polygon, user?.id, orgId],
     queryFn: () =>
       fetchAndIngestNatureGeo({
         data: {
@@ -107,7 +109,8 @@ function GeoMapPage() {
     enabled: !!projectId,
     staleTime: 30 * 60 * 1000,
   });
-  const natureGeo = natureGeoQuery.isError ? undefined : natureGeoQuery.data;
+  const natureGeo =
+    natureGeoQuery.isError || natureGeoQuery.isFetching ? undefined : natureGeoQuery.data;
 
   // Geo data
   const { data: mapLayers = [] } = useQuery({
@@ -271,7 +274,7 @@ function GeoMapPage() {
 
           <PublicNatureCandidatesStatus
             result={natureGeo}
-            loading={natureGeoQuery.isPending}
+            loading={natureGeoQuery.isPending || natureGeoQuery.isFetching}
             requestFailed={natureGeoQuery.isError}
           />
 

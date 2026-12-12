@@ -30,7 +30,7 @@ export function PublicNatureCandidatesStatus({
         Henter offentlige naturkandidater…
       </div>
     );
-  if (!result || result.status === "disabled")
+  if (!result || result.mode !== "live" || result.status !== "partial" || !result.provenance)
     return (
       <div role="status" className="rounded-xl border px-4 py-3 text-sm">
         Naturregistreringer er ikke hentet. Projektets naturforhold er uafklarede.
@@ -43,9 +43,17 @@ export function PublicNatureCandidatesStatus({
     >
       <div className="font-medium">Offentlige naturkandidater · delvist datagrundlag</div>
       <p>
+        § 3-natur og beskyttede vandløb · Danmarks Miljøportal / Kommunerne · Hentet{" "}
+        {result.provenance.fetchedAt?.slice(0, 10) || "på ukendt dato"}
+      </p>
+      <p>
         {result.candidateCounts.paragraph3 ?? "Ukendt antal"} naturregistreringer og{" "}
         {result.candidateCounts.watercourses ?? "ukendt antal"} vandløbsregistreringer modtaget i
         forespørgselsområdet.
+      </p>
+      <p>
+        Geografisk dækning ukendt. Natura 2000 er ikke med i opslaget. Se lavbund under Offentligt
+        datagrundlag, hvis der er gemt en kildeversion.
       </p>
       <p>
         Registreringerne skal vurderes fagligt. Kortopslaget afgør ikke juridisk naturbeskyttelse,

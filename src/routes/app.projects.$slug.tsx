@@ -100,6 +100,7 @@ import { ProjectSourcePhoto } from "@/components/project-workspace/ProjectSource
 import { ProjectMediaUploadPanel } from "@/components/project-workspace/ProjectMediaUploadPanel";
 import { FieldSensorPanel } from "@/components/project-workspace/FieldSensorPanel";
 import { LiveProjectMap } from "@/components/maps/LiveProjectMap";
+import { ReachJourney } from "@/components/maps/ReachJourney";
 import { useProjectMapDevices } from "@/hooks/useProjectMapDevices";
 import { ProjectGeometryMap } from "@/components/data-foundation/ProjectGeometryMap";
 import {
@@ -553,6 +554,30 @@ function ProjectDetailPage({
         />
       )}
 
+      <ReachJourney
+        key={`${accessUser?.id}:${project.organization_id}:${projectId}`}
+        actorId={accessUser?.id ?? ""}
+        projectId={projectId}
+        organizationId={project.organization_id ?? ""}
+        projectName={project.name}
+        geometry={geometry}
+        tab={activeTab}
+        task={search.task}
+        access={
+          actualAccess.isPending
+            ? "loading"
+            : actualAccess.isError ||
+                actualAccess.data?.userId !== accessUser?.id ||
+                actualAccess.data?.projectId !== projectId
+              ? "denied"
+              : actualAccess.isFetching
+                ? "checking"
+                : canEdit
+                  ? "edit"
+                  : "read"
+        }
+        onNavigate={(target) => void navigate({ search: { round: search.round, ...target } })}
+      />
       <ProjectTabs tabs={TABS} activeTab={activeTab} showNavigation={false} retainVisitedPanels>
         {(active) => (
           <>
