@@ -48,6 +48,10 @@ export async function buildWorkOrderReportPackage(
   const revision = copyForPackage(selectedRevision);
   const approval = revision.content.workOrderApproval;
   if (!approval) throw new Error("Rapporten mangler en fastholdt faglig godkendelse.");
+  const { recheckJobReport } = await import("@/services/verify-job-report");
+  signal?.throwIfAborted();
+  await recheckJobReport(selectedRevision, revision);
+  signal?.throwIfAborted();
   const source = reportWorkOrderDataBasis(revision.content);
   const classified = source && source.kind !== "unknown";
   const originals: Record<string, Uint8Array> = {};
@@ -110,7 +114,7 @@ export async function buildWorkOrderReportPackage(
       originals["originaler/" + match[1] + "." + extension] = bytes;
     }
   }
-  return buildReportPackage(
+  const bytes = await buildReportPackage(
     revision,
     [],
     classified ? "freyra.work-order-report-package/v2" : "freyra.work-order-report-package/v1",
@@ -126,6 +130,11 @@ export async function buildWorkOrderReportPackage(
     originals,
     signal,
   );
+  // Signing, rendering and manifest hashing can outlive a permission change.
+  signal?.throwIfAborted();
+  await recheckJobReport(revision);
+  signal?.throwIfAborted();
+  return bytes;
 }
 
 async function buildReportPackage(

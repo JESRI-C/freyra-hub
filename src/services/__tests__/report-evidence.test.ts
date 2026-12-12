@@ -2,6 +2,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 import { newReportContent, type ReportRevision } from "@/lib/report-document";
 import { reportLines, generateReportFile } from "@/lib/report-export";
 import { buildWorkOrderReportPackage } from "@/lib/workflow-report-package";
+import { verifyJobReport } from "../verify-job-report";
 import {
   getReportRevisions,
   loadReportSources,
@@ -196,9 +197,26 @@ it("keeps a frozen job card in draft ZIP, rejects replacement even after cloning
   section.reviewed = false;
   section.sourceIds = [(row.content.sources[0].id = "task-original:" + id(2))];
   const r = await read();
+  await expect(buildWorkOrderReportPackage(r)).rejects.toThrow(/kildebevis/);
+  const proof = {
+    actor: id(7),
+    reviewer: id(5),
+    reviewedAt: "2026-12-02T10:00:00Z",
+    basisHash: "a".repeat(64),
+    revisionId: r.id,
+    originalCount: 1,
+    status: "draft",
+    submissionId: id(9),
+    reviewId: id(10),
+  };
+  db.rpc.mockResolvedValue({ data: proof, error: null });
+  await verifyJobReport(r, id(7), "org", "project");
   const bytes = Buffer.from(await buildWorkOrderReportPackage(r));
   for (const marker of [text, id(5), photo.sha256, '"status": "draft"'])
     expect(bytes.includes(Buffer.from(marker))).toBe(true);
+  db.rpc.mockResolvedValue({ data: null, error: { code: "42501" } });
+  await expect(buildWorkOrderReportPackage(r)).rejects.toThrow(/bekræftes/);
+  await expect(generateReportFile(r, "pdf")).rejects.toThrow(/bekræftes/);
   r.content.sections[0].text = "Ubekræftet artsfund af odder";
   await blocked(r, /Observationen/);
   await blocked(structuredClone(r), /Observationen/);

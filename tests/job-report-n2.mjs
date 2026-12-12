@@ -137,6 +137,74 @@ try {
       };
     }),
   };
+  // Only the fresh simulation gets synthetic Storage identities and a local
+  // receipt. Neither packet from the field handoff is installed in the DB.
+  const originalSql = await readFile(
+    "supabase/migrations/20261102090158_work_order_evidence_bindings.sql",
+    "utf8",
+  );
+  const previewSql = await readFile(
+    "supabase/migrations/20261212224500_recheck_field_preview.sql",
+    "utf8",
+  );
+  const currentSql = await readFile(
+    "supabase/migrations/20261212231500_current_job_export.sql",
+    "utf8",
+  );
+  await db.exec(`
+    alter table work_order_lifecycle_versions add column version int default 1, add column blocked boolean default false;
+    create schema storage;
+    create function private.can_read_project(uuid) returns boolean language sql stable as $$select auth.uid()='${leader}' and $1='${project}'$$;
+    create function private.can_read_work_order(uuid) returns boolean language sql stable as $$select auth.uid()='${leader}' and $1='${action}'$$;
+    create table storage.objects(id uuid,bucket_id text,name text,updated_at timestamptz,version text,archived_at timestamptz);
+    create table field_photo_uploads(id uuid,project_id uuid,storage_path text,received_at timestamptz,payload jsonb,object_id uuid,object_version text,object_updated_at timestamptz,captured_action_id uuid);
+    create table field_photo_receipts(project_id uuid,upload_id uuid,status text,sha256 text,object_id uuid,object_version text,object_updated_at timestamptz,size_bytes bigint);
+    create table work_order_evidence_versions(id uuid,evidence_id uuid,project_id uuid,action_id uuid,upload_id uuid,version int,state text,original_snapshot jsonb,organization_id uuid,observation_version_id uuid);
+    grant select on work_order_evidence_versions to authenticated;
+    ${originalSql.slice(originalSql.indexOf("CREATE FUNCTION private.work_order_evidence_original"), originalSql.indexOf("GRANT EXECUTE ON FUNCTION private.work_order_evidence_original")).trim()}
+    grant execute on function private.work_order_evidence_original(uuid,uuid,uuid,uuid) to authenticated;
+    ${previewSql.slice(0, previewSql.indexOf("create policy field_preview_source_current"))}
+    ${currentSql}
+  `);
+  for (const e of synthetic.evidence) {
+    const upload = e.upload_id;
+    const fixture = joins.find((j) => j.upload_id === upload).fixture_upload_alias;
+    const sizeBytes = (await readFile(join(root, "fixture", fixture + ".png"))).length;
+    const storagePath = project + "/field-uploads/" + upload + "/original";
+    Object.assign(e.original_snapshot, {
+      storagePath,
+      objectId: upload,
+      objectVersion: "1",
+      objectUpdatedAt: "2026-12-15T10:00:00Z",
+      sizeBytes,
+    });
+    await db.query(
+      "insert into storage.objects values($1,'project-media',$2,'2026-12-15T10:00Z','1',null)",
+      [upload, storagePath],
+    );
+    await db.query(
+      "insert into field_photo_uploads values($1,$2,$3,now(),$4,$1,'1','2026-12-15T10:00Z',$5)",
+      [upload, project, storagePath, { sha256: e.original_snapshot.sha256, sizeBytes }, action],
+    );
+    await db.query(
+      "insert into field_photo_receipts values($1,$2,'verified',$3,$2,'1','2026-12-15T10:00Z',$4)",
+      [project, upload, e.original_snapshot.sha256, sizeBytes],
+    );
+    await db.query(
+      "insert into work_order_evidence_versions values($1,$2,$3,$4,$5,$6,'attached',$7,$8,$9)",
+      [
+        e.id,
+        e.evidence_id,
+        project,
+        action,
+        upload,
+        e.version,
+        e.original_snapshot,
+        org,
+        e.observation_version_id,
+      ],
+    );
+  }
   const basis = (
     await db.query("select encode(sha256(convert_to($1::jsonb::text,'UTF8')),'hex') as hash", [
       synthetic,
@@ -193,6 +261,39 @@ try {
     ).rows[0].proof;
   const result = await verifyExport(row.content);
   assert.equal(result.reviewer, leader);
+  assert.equal(result.actor, leader);
+  assert.equal(result.basisHash, basis);
+  for (const [label, change] of [
+    [
+      "newer returned review",
+      `insert into work_order_lifecycle_versions select '${uid(390)}',organization_id,project_id,action_id,operation,'returned',review_scope,submission_version_id,created_at,created_by,reason,2,false from work_order_lifecycle_versions`,
+    ],
+    [
+      "later withdrawal despite intact upload",
+      `insert into work_order_evidence_versions select '${uid(391)}',evidence_id,project_id,action_id,upload_id,version+1,'withdrawn',original_snapshot,organization_id,observation_version_id from work_order_evidence_versions limit 1`,
+    ],
+    ["missing original receipt", "delete from field_photo_receipts"],
+    ["archived original", "update storage.objects set archived_at=now()"],
+    ["changed storage generation", "update storage.objects set version='2'"],
+    ["relabelled as approved report", "update report_revisions set status='approved'"],
+    [
+      "same hash but changed snapshot",
+      "update work_order_submission_versions set snapshot=snapshot-'plan'",
+    ],
+    ["wrong registration", "update work_order_evidence_versions set observation_version_id=null"],
+    ["blocked job", "update work_order_lifecycle_versions set blocked=true"],
+    ["same job reopened", "update work_order_lifecycle_versions set status='reopened'"],
+  ]) {
+    await db.exec("reset role;begin;" + change);
+    await login(leader);
+    await deny(verifyExport(row.content), label);
+    await db.exec("rollback");
+    await login(leader);
+    assert.deepEqual(await verifyExport(row.content), result);
+  }
+  await login(employee);
+  await deny(verifyExport(row.content), "account changed after preparation");
+  await login(leader);
   await deny(
     verifyExport({ ...row.content, workOrderApproval: { ...pin, submissionId: R01.submissionId } }),
     "cannot swap submitted projection into verified export",

@@ -11,6 +11,10 @@ import {
 } from "../report-export";
 import { buildWorkOrderReportPackage } from "../workflow-report-package";
 
+// These renderer fixtures predate the server connection. RPC and revocation
+// are tested with a stored version in report-evidence and job-report-export.
+vi.mock("@/services/verify-job-report", () => ({ recheckJobReport: vi.fn() }));
+
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 function legacyReport(): ReportRevision {
   return {

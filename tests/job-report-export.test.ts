@@ -49,6 +49,8 @@ it("N2 field originals and the database-bound job report match in both delivery 
     p_content: raw.content,
   });
   for (const key of [
+    "actor",
+    "basisHash",
     "revisionId",
     "submissionId",
     "reviewId",
@@ -81,6 +83,10 @@ it("N2 field originals and the database-bound job report match in both delivery 
   );
   validateReportRevision(report.content, report.status);
   const frozen = await load();
+  await expect(buildWorkOrderReportPackage(frozen)).rejects.toThrow(/kildebevis/);
+  const verify = (row: ReportRevision) => verifyJobReport(row, proofs.approval.actor, org, project);
+  await verify(report);
+  await verify(frozen);
   const standalone = await generateReportFile(frozen, "pdf");
   const sign = async (evidenceId: string) => {
     const photo = photos.find((p) => p.id === evidenceId);
@@ -93,6 +99,31 @@ it("N2 field originals and the database-bound job report match in both delivery 
     return new Response(new Uint8Array(photo.bytes), { headers: { "content-type": "image/png" } });
   });
   try {
+    const prepared = await load();
+    await verify(prepared);
+    const withdrawn = { data: null, error: { code: "42501" } };
+    client.rpc.mockResolvedValueOnce(withdrawn);
+    const neverSign = vi.fn(sign);
+    await expect(buildWorkOrderReportPackage(prepared, neverSign)).rejects.toThrow(/bekræftes/);
+    expect(neverSign).not.toHaveBeenCalled();
+    // Both verified originals have arrived. Lose access at final delivery.
+    for (const late of [
+      withdrawn,
+      { data: { ...proofs.approval, actor: raw.id }, error: null },
+      { data: { ...proofs.approval, status: "approved" }, error: null },
+    ]) {
+      await verify(prepared);
+      client.rpc
+        .mockResolvedValueOnce({ data: proofs.approval })
+        .mockResolvedValueOnce({ data: proofs.approval })
+        .mockResolvedValueOnce(late);
+      const signed = vi.fn(sign);
+      await expect(buildWorkOrderReportPackage(prepared, signed)).rejects.toThrow(/bekræftes/);
+      expect(signed).toHaveBeenCalledTimes(2);
+    }
+    await verify(prepared);
+    client.rpc.mockResolvedValueOnce(withdrawn);
+    await expect(generateReportFile(prepared, "pdf")).rejects.toThrow(/bekræftes/);
     const exportStarted = buildWorkOrderReportPackage(report, sign);
     report.content.title = "Job B · skal ikke med";
     report.content.sections[0].text = "Job C · skal heller ikke med";

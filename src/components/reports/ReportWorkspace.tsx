@@ -154,7 +154,7 @@ function ScopedReportWorkspace({ mode }: { mode: Mode }) {
       const result = await verifyJobReport(saved, user.id, orgId, projectId);
       signal.throwIfAborted();
       setMessage(
-        `Aflevering ${saved.content.workOrderApproval.submissionVersion} godkendt af ${result.reviewer} den ${new Date(result.reviewedAt).toLocaleString("da-DK")}. ${result.originalCount} originaler stemmer med kilderegisteret.`,
+        `Jobbets udførelse og dokumentation i aflevering ${saved.content.workOrderApproval.submissionVersion} blev godkendt af ${result.reviewer} den ${new Date(result.reviewedAt).toLocaleString("da-DK")}. ${result.originalCount} originaler stemmer med kilderegisteret. Rapporten er en kladde uden faglig rapportgodkendelse.`,
       );
     }
     return saved;

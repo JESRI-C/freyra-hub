@@ -613,6 +613,10 @@ export async function generateReportFile(
   }
   if (!bytes.length) throw new Error("Eksporten gav en tom fil.");
   const digest = await crypto.subtle.digest("SHA-256", bytes.slice().buffer);
+  if (revision.content.workOrderApproval) {
+    const { recheckJobReport } = await import("@/services/verify-job-report");
+    await recheckJobReport(revision);
+  }
   return {
     bytes,
     checksum: Array.from(new Uint8Array(digest))

@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
+// Exercise the historical byte format independently from the delivery RPC.
+vi.mock("@/services/verify-job-report", () => ({ recheckJobReport: vi.fn() }));
 import { WorkflowReportSnapshotSchema } from "../workflow-report";
 import { buildDocx, generateReportFile, reportLines } from "../report-export";
 import { emptyExecution } from "../action-execution";
