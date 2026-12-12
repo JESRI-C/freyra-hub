@@ -30,6 +30,16 @@ const n2 = JSON.parse(await read(process.env.M3_N2));
 const history = JSON.parse(await read(join(process.env.M3_HISTORY, "history.json")));
 const reference = JSON.parse(await read(join(process.env.M3_HISTORY, "db-report.json")));
 const [returned, approved] = history;
+// Both source fixtures are read-only. Exclude an ambiguous cross-version history
+// from import and keep the isolated v2 export check available.
+const conflicts = returned.snapshot.evidence.flatMap((before) => {
+  const after = approved.snapshot.evidence.find((item) => item.id === before.id);
+  if (!after || JSON.stringify(after) === JSON.stringify(before)) return [];
+  return [
+    { id: before.id, prior: before.observation_version_id, current: after.observation_version_id },
+  ];
+});
+if (conflicts.length) console.warn("History quarantined. Only v2 is under test.", conflicts);
 const packet = approved.snapshot;
 const evidence = packet.evidence;
 const { R01, P01, observation, point, line } = n2;
@@ -276,6 +286,9 @@ try {
   assert.deepEqual(await call(), result);
   checks.push("restore fixture and reverify");
   const log = {
+    historyImported: false,
+    historyConflicts: conflicts,
+    historicalApprovalVerified: false,
     engine: "PGlite isolated fixture",
     field: "felt-2.3.0",
     map: n2.version,

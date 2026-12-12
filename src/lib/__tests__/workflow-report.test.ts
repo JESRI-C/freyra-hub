@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { WorkflowReportSnapshotSchema } from "../workflow-report";
-import { buildDocx } from "../report-export";
+import { buildDocx, generateReportFile, reportLines } from "../report-export";
 import { emptyExecution } from "../action-execution";
 import { newReportContent, reportIssues, type ReportRevision } from "../report-document";
 import {
@@ -157,8 +157,9 @@ describe("frozen workflow report", () => {
     const snapshot = fixture().content.workflowSnapshot!;
     expect(() => WorkflowReportSnapshotSchema.parse({ ...snapshot, dataBasis: "real" })).toThrow();
   });
-  it("does not reuse review after the report result text changes", () => {
-    const c = fixture().content;
+  it("does not reuse review after the report result text changes", async () => {
+    const row = fixture();
+    const c = row.content;
     c.workflowSnapshot!.review = {
       scope: "documentation",
       decision: "accepted",
@@ -166,7 +167,11 @@ describe("frozen workflow report", () => {
       reason: "SYNTHETIC review",
       sectionTexts: { s1: c.sections[0].text },
     };
+    expect((await buildWorkflowReportPackage(row)).length).toBeGreaterThan(0);
     c.sections[0].text = "Changed result";
+    expect(() => reportLines(row)).toThrow(/Observationen/);
+    await expect(generateReportFile(row, "pdf")).rejects.toThrow(/Observationen/);
+    await expect(buildWorkflowReportPackage(row)).rejects.toThrow(/Observationen/);
     expect(reportIssues(c).join(" ")).toContain("anden udgave");
   });
   it("identifies a saved request for corrections as an approval blocker", () => {

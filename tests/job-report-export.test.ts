@@ -6,13 +6,62 @@ import { readZip } from "../e2e/read-zip";
 import { buildWorkOrderReportPackage } from "../src/lib/workflow-report-package";
 import { generateReportFile } from "../src/lib/report-export";
 import { validateReportRevision, type ReportRevision } from "../src/lib/report-document";
+import { getReportRevisions } from "../src/services/report-document-service";
+import { verifyJobReport } from "../src/services/verify-job-report";
+
+const client = vi.hoisted(() => ({ from: vi.fn(), rpc: vi.fn() }));
+vi.mock("@/integrations/supabase/client", () => ({ supabase: client }));
 
 const hash = (bytes: Uint8Array | string) => createHash("sha256").update(bytes).digest("hex");
 
 it("N2 field originals and the database-bound job report match in both delivery formats", async () => {
   const out = process.env.M3_OUTPUT!;
   const proofs = JSON.parse(await readFile(out + "/db-checks.json", "utf8"));
-  const report: ReportRevision = JSON.parse(await readFile(out + "/db-report.json", "utf8"));
+  const raw: ReportRevision = JSON.parse(await readFile(out + "/db-report.json", "utf8"));
+  const { project_id: project, organization_id: org } = proofs.joins[0];
+  // Use the application's actual row parser and provenance guard on data from PostgreSQL.
+  await expect(buildWorkOrderReportPackage(raw)).rejects.toThrow(/gemte version/);
+  client.from.mockImplementation((table: string) => {
+    const query = {
+      select: () => query,
+      eq: () => query,
+      maybeSingle: async () => ({
+        data: table === "report_documents" ? { id: raw.report_id } : null,
+      }),
+      order: async () => ({ data: table === "report_revisions" ? [structuredClone(raw)] : [] }),
+    };
+    return query;
+  });
+  client.rpc.mockResolvedValue({ data: proofs.approval, error: null });
+  const load = async () => (await getReportRevisions(org, project, raw.report_id))[0];
+  const report = await load();
+  expect(report).toEqual(raw);
+  expect(await verifyJobReport(report, proofs.approval.reviewer, org, project)).toEqual(
+    proofs.approval,
+  );
+  expect(client.rpc).toHaveBeenCalledWith("verify_job_report_export", {
+    p_actor: proofs.approval.reviewer,
+    p_org: org,
+    p_project: project,
+    p_document: raw.report_id,
+    p_version: raw.version,
+    p_revision: raw.id,
+    p_content: raw.content,
+  });
+  for (const key of [
+    "revisionId",
+    "submissionId",
+    "reviewId",
+    "originalCount",
+    "status",
+    "reviewer",
+    "reviewedAt",
+  ]) {
+    client.rpc.mockResolvedValueOnce({ data: { ...proofs.approval, [key]: null }, error: null });
+    await expect(verifyJobReport(report, proofs.approval.reviewer, org, project)).rejects.toThrow(
+      /bekræftes/,
+    );
+  }
   expect(proofs.approval).toMatchObject({
     revisionId: report.id,
     originalCount: 2,
@@ -31,7 +80,7 @@ it("N2 field originals and the database-bound job report match in both delivery 
     }),
   );
   validateReportRevision(report.content, report.status);
-  const frozen = structuredClone(report);
+  const frozen = await load();
   const standalone = await generateReportFile(frozen, "pdf");
   const sign = async (evidenceId: string) => {
     const photo = photos.find((p) => p.id === evidenceId);

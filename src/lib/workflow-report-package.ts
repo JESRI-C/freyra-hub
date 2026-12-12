@@ -1,15 +1,19 @@
+import { rememberStoredRevision } from "./report-evidence";
 import { reportWorkOrderDataBasis, type ReportRevision } from "./report-document";
 import type { ReportImage } from "@/services/report-assets";
 import { WorkflowReportSnapshotSchema } from "./workflow-report";
 import { checkWorkOrderExport, generateReportFile, zipFiles } from "./report-export";
+function copyForPackage(revision: ReportRevision) {
+  checkWorkOrderExport(revision);
+  return rememberStoredRevision(structuredClone(revision));
+}
 export async function buildWorkflowReportPackage(
   selectedRevision: ReportRevision,
   images: ReportImage[] = [],
   signal?: AbortSignal,
 ) {
   signal?.throwIfAborted();
-  const revision = structuredClone(selectedRevision);
-  checkWorkOrderExport(revision);
+  const revision = copyForPackage(selectedRevision);
   const snapshot = WorkflowReportSnapshotSchema.parse(revision.content.workflowSnapshot);
   return buildReportPackage(
     revision,
@@ -40,9 +44,8 @@ export async function buildWorkOrderReportPackage(
   signal?: AbortSignal,
 ) {
   signal?.throwIfAborted();
-  // Freeze the selected report before validation and any asynchronous file downloads.
-  const revision = structuredClone(selectedRevision);
-  checkWorkOrderExport(revision);
+  // Only a verified revision may transfer its provenance to the frozen export copy.
+  const revision = copyForPackage(selectedRevision);
   const approval = revision.content.workOrderApproval;
   if (!approval) throw new Error("Rapporten mangler en fastholdt faglig godkendelse.");
   const source = reportWorkOrderDataBasis(revision.content);
@@ -68,7 +71,9 @@ export async function buildWorkOrderReportPackage(
         referrerPolicy: "no-referrer",
         cache: "no-store",
         redirect: "error",
-        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30000)]) : AbortSignal.timeout(30000),
+        signal: signal
+          ? AbortSignal.any([signal, AbortSignal.timeout(30000)])
+          : AbortSignal.timeout(30000),
       }).catch(() => {
         signal?.throwIfAborted();
         throw new Error("En originalfil kunne ikke hentes.");

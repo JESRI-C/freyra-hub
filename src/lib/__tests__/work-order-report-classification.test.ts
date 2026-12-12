@@ -153,34 +153,42 @@ it("recreates a classified PDF with identical bytes in different local time zone
   expect(first.checksum).toBe(second.checksum);
 });
 
-it.each(["before", "sign", "read", "digest"])("cancels the ZIP itself at %s on a scope change", async (stage) => {
-  const controller = new AbortController();
-  const r = legacyReport();
-  const bytes = new TextEncoder().encode("synthetic-original");
-  const sha = (await import("node:crypto")).createHash("sha256").update(bytes).digest("hex");
-  r.content.sources[0].checksum = sha;
-  const sign = vi.fn(async () => {
-    if(stage==="sign") controller.abort();
-    return { url: "https://example.invalid/synthetic", sha256: sha };
-  });
-  const fetcher=vi.fn(async () => {
-    if(stage==="read") controller.abort();
-    return new Response(bytes);
-  });
-  vi.stubGlobal("fetch",fetcher);
-  const digest=crypto.subtle.digest.bind(crypto.subtle);
-  const spy=vi.spyOn(crypto.subtle,"digest").mockImplementation(async (algorithm, input) => {
-    const result=await digest(algorithm,input);
-    if(stage==="digest") controller.abort();
-    return result;
-  });
-  try {
-    if(stage==="before")controller.abort();
-    await expect(buildWorkOrderReportPackage(r,sign,controller.signal)).rejects.toMatchObject({name:"AbortError"});
-    if(stage==="before")expect(sign).not.toHaveBeenCalled();
-    if(stage==="before"||stage==="sign") expect(fetcher).not.toHaveBeenCalled();
-  } finally {spy.mockRestore();vi.unstubAllGlobals();}
-});
+it.each(["before", "sign", "read", "digest"])(
+  "cancels the ZIP itself at %s on a scope change",
+  async (stage) => {
+    const controller = new AbortController();
+    const r = legacyReport();
+    const bytes = new TextEncoder().encode("synthetic-original");
+    const sha = (await import("node:crypto")).createHash("sha256").update(bytes).digest("hex");
+    r.content.sources[0].checksum = sha;
+    const sign = vi.fn(async () => {
+      if (stage === "sign") controller.abort();
+      return { url: "https://example.invalid/synthetic", sha256: sha };
+    });
+    const fetcher = vi.fn(async () => {
+      if (stage === "read") controller.abort();
+      return new Response(bytes);
+    });
+    vi.stubGlobal("fetch", fetcher);
+    const digest = crypto.subtle.digest.bind(crypto.subtle);
+    const spy = vi.spyOn(crypto.subtle, "digest").mockImplementation(async (algorithm, input) => {
+      const result = await digest(algorithm, input);
+      if (stage === "digest") controller.abort();
+      return result;
+    });
+    try {
+      if (stage === "before") controller.abort();
+      await expect(buildWorkOrderReportPackage(r, sign, controller.signal)).rejects.toMatchObject({
+        name: "AbortError",
+      });
+      if (stage === "before") expect(sign).not.toHaveBeenCalled();
+      if (stage === "before" || stage === "sign") expect(fetcher).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  },
+);
 it("blocks a serialised model reply inside an apparently reviewed section", async () => {
   const r = legacyReport();
   Object.assign(r.content.sections[0], {

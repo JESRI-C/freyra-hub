@@ -1,3 +1,4 @@
+import { rejectModelData, verifyRevision } from "./report-evidence";
 import { jsPDF } from "jspdf";
 import { REPORT_FONT } from "./fonts/report-font";
 import type { ReportImage } from "@/services/report-assets";
@@ -100,31 +101,8 @@ export function checkWorkOrderExport(revision: ReportRevision) {
         throw new Error("Rapporten henviser til en original, der mangler i kilderegisteret.");
     }
   }
-  // The ZIP includes the entire revision, including fields not rendered by the PDF.
-  // Never publish the model envelope. Human findings belong in reviewed sections.
-  const pending: unknown[] = [revision];
-  const visited = new Set<object>();
-  while (pending.length) {
-    const value = pending.pop();
-    if (
-      typeof value === "string" &&
-      (/freyra\.photo\.v/i.test(value) ||
-        (value.includes("photo_sha256") && value.includes("suggestion")))
-    )
-      throw new Error("Fjern modeldata fra rapportens tekst.");
-    if (!value || typeof value !== "object" || visited.has(value)) continue;
-    visited.add(value);
-    if (
-      ("schema" in value &&
-        typeof value.schema === "string" &&
-        value.schema.startsWith("freyra.photo.")) ||
-      ("photo_sha256" in value && "suggestion" in value)
-    )
-      throw new Error(
-        "Fjern modeldata fra rapportgrundlaget. Bevar dem i den separate fotokontrol.",
-      );
-    for (const child of Object.values(value)) pending.push(child);
-  }
+  rejectModelData(revision);
+  verifyRevision(revision);
 }
 
 export function reportLines(revision: ReportRevision): string[] {
@@ -450,9 +428,11 @@ export async function generateReportFile(
   if (format === "pdf") {
     // Historical unclassified work orders must remain byte-for-byte reproducible.
     const historical = reportWorkOrderDataBasis(revision.content)?.kind === "unknown";
-    const layout = historical ? null : new (await import("@/services/project-report-pdf")).ProjectReportLayout(
-      revision.status === "approved" ? "Godkendt rapport" : "Kladde · afventer godkendelse",
-    );
+    const layout = historical
+      ? null
+      : new (await import("@/services/project-report-pdf")).ProjectReportLayout(
+          revision.status === "approved" ? "Godkendt rapport" : "Kladde · afventer godkendelse",
+        );
     const pdf = layout?.pdf ?? new jsPDF();
     if (revision.content.workflowSnapshot || revision.content.workOrderApproval) {
       // Stable exports from the frozen revision; historical generators are untouched.
@@ -487,9 +467,11 @@ export async function generateReportFile(
     for (const paragraph of reportLines(revision).slice(layout ? 1 : 0)) {
       const heading = headings.has(paragraph);
       if (heading && y > 245) nextPage();
+      if (layout && paragraph === "Godkendt afleveringsgrundlag" && y > 212) nextPage();
       const style = () => {
         const size = paragraph === revision.content.title ? 16 : heading ? 12 : 10;
-        if (layout) layout.font(heading ? "bold" : "normal", size, heading ? [36,90,56] : undefined);
+        if (layout)
+          layout.font(heading ? "bold" : "normal", size, heading ? [36, 90, 56] : undefined);
         else pdf.setFontSize(size);
       };
       if (layout && heading) y += 4;
@@ -611,11 +593,12 @@ export async function generateReportFile(
       }
     }
     if (layout) layout.footers(`Version ${revision.version} · ${revision.content.title}`);
-    else for (let page = 1; page <= pdf.getNumberOfPages(); page++) {
-      pdf.setPage(page);
-      pdf.setFontSize(8);
-      pdf.text(`Freyra | v${revision.version} | ${page}/${pdf.getNumberOfPages()}`, 20, 290);
-    }
+    else
+      for (let page = 1; page <= pdf.getNumberOfPages(); page++) {
+        pdf.setPage(page);
+        pdf.setFontSize(8);
+        pdf.text(`Freyra | v${revision.version} | ${page}/${pdf.getNumberOfPages()}`, 20, 290);
+      }
     bytes = new Uint8Array(pdf.output("arraybuffer"));
     mime = "application/pdf";
   } else if (format === "docx") {

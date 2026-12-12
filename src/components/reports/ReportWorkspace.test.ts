@@ -126,6 +126,29 @@ describe("real report editor draft hydration", () => {
     host.remove();
     vi.unstubAllGlobals();
   });
+  it.each(["model", "card"])("keeps unverified %s out of the report view", async (kind) => {
+    const content = newReportContent("N2", "Intern", "Bro", "Test");
+    const section = content.sections[3];
+    section.id = kind === "card" ? "job-card:changed" : section.id;
+    section.text =
+      kind === "model" ? 'Notat {"suggestion":"review","score":1}' : "Ubekræftet artsfund af odder";
+    section.reviewed = true;
+    state.revisions = [
+      {
+        id: "rev",
+        report_id: "report",
+        version: 1,
+        created_at: "2026-12-01T10:00:00Z",
+        created_by: "A",
+        status: "approved",
+        content,
+      },
+    ];
+    state.search = { report: "report", version: 1 };
+    await render("preview");
+    expect(host.querySelector('[role="alert"]')?.textContent).toMatch(/modeldata|Observationen/);
+    expect(host.textContent).not.toContain(section.text);
+  });
   it("imports only cited observation photos, preserving the prior revision, the method and other sections' registration sources", async () => {
     const original = newReportContent("Projekt A", "Organisation A", "Område", "Kunde");
     const field = {
@@ -167,6 +190,7 @@ describe("real report editor draft hydration", () => {
     const pick = "Indlæs godkendte observationer";
     const used = { ...field, id: "media:selected", title: "DJI_0239.JPG" };
     const observation = {
+      approvedAt: "2026-11-17T09:00:00Z",
       comparison: null,
       screening: true,
       sourceIds: [used.id],

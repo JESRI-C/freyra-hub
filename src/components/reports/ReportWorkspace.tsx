@@ -1,3 +1,4 @@
+import { rejectModelData, rememberStoredRevision, verifyRevision } from "@/lib/report-evidence";
 import { useLayoutEffect, useEffect, useRef, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { generateEvidenceReportDraft } from "@/lib/report-draft.functions";
@@ -90,6 +91,7 @@ function ScopedReportWorkspace({ mode }: { mode: Mode }) {
   });
   const revisions = useQuery({
     queryKey: [...key, reportId],
+    structuralSharing: false,
     queryFn: () => getReportRevisions(orgId!, projectId!, reportId!),
     enabled: !!orgId && !!projectId && !!reportId && mode !== "new",
   });
@@ -141,14 +143,19 @@ function ScopedReportWorkspace({ mode }: { mode: Mode }) {
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
   async function checkedRevision(selected: ReportRevision, signal: AbortSignal) {
-    const saved = structuredClone(selected);
+    signal.throwIfAborted();
+    rejectModelData(selected);
+    verifyRevision(selected);
+    const saved = rememberStoredRevision(structuredClone(selected));
     if (saved.content.workOrderApproval) {
       if (!orgId || !projectId || !user?.id) throw Error("Projektadgang mangler.");
       const { verifyJobReport } = await import("@/services/verify-job-report");
       signal.throwIfAborted();
       const result = await verifyJobReport(saved, user.id, orgId, projectId);
       signal.throwIfAborted();
-      setMessage(`Aflevering ${saved.content.workOrderApproval.submissionVersion} godkendt af ${result.reviewer} den ${new Date(result.reviewedAt).toLocaleString("da-DK")}. ${result.originalCount} originaler stemmer med kilderegisteret.`);
+      setMessage(
+        `Aflevering ${saved.content.workOrderApproval.submissionVersion} godkendt af ${result.reviewer} den ${new Date(result.reviewedAt).toLocaleString("da-DK")}. ${result.originalCount} originaler stemmer med kilderegisteret.`,
+      );
     }
     return saved;
   }
@@ -183,9 +190,18 @@ function ScopedReportWorkspace({ mode }: { mode: Mode }) {
   }, [mode, orgId, projectId, reportId, revision, currentOrg, currentProject, search.template]);
   async function reportImagesFor(saved: ReportRevision) {
     if (saved.content.workOrderApproval) return [];
-    if (assetRevisionId === saved.id) return images;
     const signal = scope.current!.signal;
     signal.throwIfAborted();
+    if (
+      assetRevisionId === saved.id &&
+      !saved.content.photoAtlas &&
+      !saved.content.sources.some((source) => source.storageBucket) &&
+      images.every((image) => image.id === "map" || image.id === "gps-overview")
+    )
+      return images;
+    // Re-check private sources even after a successful preview.
+    setImages([]);
+    setAssetRevisionId(null);
     const next = await buildReportImages(saved);
     signal.throwIfAborted();
     setImages(next);
@@ -1077,8 +1093,15 @@ function ScopedReportWorkspace({ mode }: { mode: Mode }) {
       {mode === "preview" && revision?.content.workOrderApproval && projectId && (
         <Card className="space-y-3 p-5">
           <h2 className="font-semibold">Aflevering og opfølgning</h2>
-          <button className={button} disabled={busy}
-            onClick={() => void run(async () => { await checkedRevision(revision, scope.current!.signal); })}>
+          <button
+            className={button}
+            disabled={busy}
+            onClick={() =>
+              void run(async () => {
+                await checkedRevision(revision, scope.current!.signal);
+              })
+            }
+          >
             Kontrollér godkender og originaler
           </button>
           <Link
@@ -1204,6 +1227,12 @@ export function ReportPreview({
   content: ReportContent;
   revision?: ReportRevision;
 }) {
+  try {
+    rejectModelData(content);
+    if (revision) verifyRevision(revision, content);
+  } catch (error) {
+    return <p role="alert">{(error as Error).message}</p>;
+  }
   const mapNumbers = reportPhotoMapNumbers(content);
   const sources = new Map(
     content.sources.map((source, index) => [

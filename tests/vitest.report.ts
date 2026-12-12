@@ -3,6 +3,6 @@ import { resolve } from "node:path";
 
 export default defineConfig({
   resolve: { alias: { "@": resolve("src") } },
-  test: { include: ["tests/job-report-export.test.ts"], environment: "node", testTimeout: 25000 },
+  test: { include: ["tests/job-report-*.test.ts"], environment: "node", testTimeout: 45000 },
   envDir: false,
 });

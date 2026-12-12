@@ -50,7 +50,8 @@ export const REPORT_TEMPLATES: readonly ReportTemplate[] = [
       "Begrænsninger",
       "Kort, fotopunkter og beregningsbilag",
     ],
-    limitations: "Angiv målinger og beregnede effekter hver for sig. Et estimat dokumenterer ikke en udstedt klimakredit. Angiv manglende areal, faktor eller periode som ukendt.",
+    limitations:
+      "Angiv målinger og beregnede effekter hver for sig. Et estimat dokumenterer ikke en udstedt klimakredit. Angiv manglende areal, faktor eller periode som ukendt.",
   },
   {
     id: "completed_work",
@@ -59,13 +60,20 @@ export const REPORT_TEMPLATES: readonly ReportTemplate[] = [
     scope: "Udførelse, kontrol og opfølgning på aftalt arbejde",
     title: "Dokumentation af udført arbejde",
     headings: [
-      "Konklusion og opfølgning", "Arbejdsområde og delstrækning",
-      "Opgave, aftale og planversion", "Feltregistreringer og tidspunkter",
-      "Udført mængde, enhed og metode", "Afvigelser og mangler",
-      "Rettelser og tidligere afleveringer", "Godkender, dato og afleveringsversion",
-      "Åbne punkter og ansvar", "Begrænsninger", "Fotolog og originalhenvisninger",
+      "Konklusion og opfølgning",
+      "Arbejdsområde og delstrækning",
+      "Opgave, aftale og planversion",
+      "Feltregistreringer og tidspunkter",
+      "Udført mængde, enhed og metode",
+      "Afvigelser og mangler",
+      "Rettelser og tidligere afleveringer",
+      "Godkender, dato og afleveringsversion",
+      "Åbne punkter og ansvar",
+      "Begrænsninger",
+      "Fotolog og originalhenvisninger",
     ],
-    limitations: "Hent den godkendte aflevering fra jobbet. Dette resumé godkender hverken udførelse, arbejdstid, fakturering eller naturvirkning.",
+    limitations:
+      "Hent den godkendte aflevering fra jobbet. Dette resumé godkender hverken udførelse, arbejdstid, fakturering eller naturvirkning.",
   },
   {
     id: "watercourse",

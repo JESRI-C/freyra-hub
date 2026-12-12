@@ -60,8 +60,18 @@ export function FieldPhotoPreviewPanel({
       if (job?.state === "blocked" || job?.state === "failed")
         throw new Error("Visningsbilledets behandling er stoppet.");
       const [uploadResult, receiptResult] = await Promise.all([
-        db.from("field_photo_uploads").select("*").eq("project_id", projectId).eq("id", uploadId).maybeSingle(),
-        db.from("field_photo_receipts").select("*").eq("project_id", projectId).eq("upload_id", uploadId).maybeSingle(),
+        db
+          .from("field_photo_uploads")
+          .select("*")
+          .eq("project_id", projectId)
+          .eq("id", uploadId)
+          .maybeSingle(),
+        db
+          .from("field_photo_receipts")
+          .select("*")
+          .eq("project_id", projectId)
+          .eq("upload_id", uploadId)
+          .maybeSingle(),
       ]);
       signal.throwIfAborted();
       if (uploadResult.error || receiptResult.error || !uploadResult.data || !receiptResult.data)
@@ -76,6 +86,16 @@ export function FieldPhotoPreviewPanel({
       signal.throwIfAborted();
       if (signed.error || !signed.data?.signedUrl)
         throw new Error("Visningsbilledet kunne ikke åbnes med din aktuelle projektadgang.");
+      const current = await db.rpc("verify_field_preview", {
+        p_actor: actorId,
+        p_project: projectId,
+        p_upload: uploadId,
+        p_source_sha: receipt.sha256,
+        p_preview_sha: preview.sha256,
+      });
+      signal.throwIfAborted();
+      if (current.error || current.data !== true)
+        throw new Error("Adgangen til originalen er ændret. Åbn fotoet igen.");
       return {
         url: signed.data.signedUrl,
         state: "ready",
