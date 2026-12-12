@@ -131,6 +131,8 @@ async function render(
     ),
   );
   await flush();
+  // The prerequisite query starts only after the assigned context has rendered.
+  await flush();
 }
 async function click(label: string) {
   const b = [...host.querySelectorAll("button")].find((b) => b.textContent === label);

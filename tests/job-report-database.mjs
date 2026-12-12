@@ -1,3 +1,4 @@
+import { reportTables } from "./report-database-fixture.mjs";
 // Run from the repository root with @electric-sql/pglite in NODE_PATH.
 // This is an isolated SQL integration test. Only identity and the project-access
 // boundary are fixtures. The report trigger and export function come from migrations.
@@ -164,37 +165,14 @@ const check = (value, label) => {
   checks.push(label);
 };
 try {
+  await reportTables(db, { leader, employee, org, project, report }, bind, verify);
   await db.exec(`
- create role authenticated; create role anon; create role service_role;
- create schema auth; create schema private;
- create function auth.uid() returns uuid language sql stable as $$ select current_setting('fixture.actor')::uuid $$;
- create function private.can_write_project(uuid) returns boolean language sql stable as $$ select auth.uid()='${leader}' and $1='${project}' $$;
- create table report_documents(id uuid primary key,organization_id uuid,project_id uuid);
- create table report_revisions(id uuid primary key,report_id uuid,version int,status text,content jsonb,created_by uuid,created_at timestamptz);
- create table work_order_lifecycle_versions(id uuid primary key,organization_id uuid,project_id uuid,action_id uuid,operation text,status text,review_scope text,submission_version_id uuid,created_at timestamptz,created_by uuid,reason text);
- create table work_order_submission_versions(id uuid primary key,organization_id uuid,project_id uuid,action_id uuid,version int,basis_hash text,snapshot jsonb,created_by uuid,created_at timestamptz,execution_revision_id uuid,note text);
- grant usage on schema auth,private to authenticated;
- grant select on all tables in schema public to authenticated;
- grant insert on report_revisions to authenticated;
- insert into report_documents values ('${report}','${org}','${project}');
  insert into work_order_lifecycle_versions values ('${review}','${org}','${project}','${action}','review','approved','execution_and_documentation','${submission}','2026-12-15T11:00Z','${leader}','');
  `);
   await db.query(
     "insert into work_order_submission_versions values ($1,$2,$3,$4,2,$5,$6,$7,'2026-12-15T10:30Z',$8,'Prøvepark Nord')",
     [submission, org, project, action, approved.basis_hash, packet, employee, execution],
   );
-  for (const t of [
-    "report_documents",
-    "report_revisions",
-    "work_order_submission_versions",
-    "work_order_lifecycle_versions",
-  ]) {
-    await db.exec(
-      `alter table ${t} enable row level security; create policy fixture_read on ${t} for select to authenticated using(auth.uid() in ('${leader}','${employee}'));`,
-    );
-  }
-  await db.exec(`create policy fixture_insert on report_revisions for insert to authenticated with check(created_by=auth.uid());${bind}
- create trigger verified_job before insert on report_revisions for each row execute function private.bind_work_order_report();${verify}`);
   const login = (actor) => db.exec(`set role authenticated; set fixture.actor='${actor}'`);
   const write = async (version, actor = leader) =>
     db.query(

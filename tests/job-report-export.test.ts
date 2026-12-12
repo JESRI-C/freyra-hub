@@ -153,6 +153,23 @@ it("N2 field originals and the database-bound job report match in both delivery 
     }
     await writeFile(out + "/text.txt", text);
     const compact = text.replace(/\s/g, "");
+    if (proofs.field === "2.4.1") {
+      expect(proofs.projectionApproved).toBe(false);
+      expect(compact).not.toContain(proofs.projection);
+      const register = compact.split("Kilderegister").at(-1)!;
+      const [p2, p1] = frozen.content.sources;
+      expect([p2.version, p1.version]).toEqual(["1", "2"]);
+      const startP1 = register.indexOf(p1.id);
+      expect(startP1).toBeGreaterThan(register.indexOf(p2.id));
+      for (const [source, paragraph] of [
+        [p2, register.slice(0, startP1)],
+        [p1, register.slice(startP1)],
+      ] as const) {
+        expect(paragraph).toContain(source.id);
+        expect(paragraph).toContain("version:" + source.version);
+        expect(paragraph).toContain(source.checksum);
+      }
+    }
     for (const part of [
       "PrøveparkNord",
       "Afleveringsversion2",
