@@ -38,6 +38,12 @@ export async function checkFieldPhotoWorker(local, workflow, manager, outsider) 
       auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
     });
   const admin = client(local.SERVICE_ROLE_KEY);
+  const queue = () =>
+    result(
+      admin.from("field_photo_background_jobs").select("upload_id,state,attempts,last_error"),
+      "disposable queue",
+    );
+  const before = new Map((await queue()).map((row) => [row.upload_id, row]));
   const original = await result(
     admin
       .from("field_photo_uploads")
@@ -116,6 +122,49 @@ export async function checkFieldPhotoWorker(local, workflow, manager, outsider) 
     requireCheck(
       repeated.object_id === preview.object_id && repeated.sha256 === preview.sha256,
       "idempotent preview",
+    );
+    // The concurrency suites insert eight-byte SQL metadata without uploading a file.
+    // Account for every failed attempt rather than ignoring unrelated errors on this tick.
+    let placeholders = 0;
+    const after = await queue();
+    requireCheck(before.size === after.length, "queue membership unchanged");
+    for (const item of after) {
+      requireCheck(before.has(item.upload_id), "unexpected queue entry");
+      if (item.upload_id === original.id) {
+        requireCheck(item.state === "ready" && !item.last_error, "workflow preview still ready");
+        continue;
+      }
+      const previous = before.get(item.upload_id);
+      if (
+        item.attempts === previous.attempts &&
+        item.state === previous.state &&
+        item.last_error === previous.last_error
+      )
+        continue;
+      const { payload, project_id } = await result(
+        admin
+          .from("field_photo_uploads")
+          .select("payload,project_id")
+          .eq("id", item.upload_id)
+          .single(),
+        "concurrency photo",
+      );
+      requireCheck(
+        project_id !== workflow.projectId &&
+          payload.originalName === "synthetic.jpg" &&
+          payload.sizeBytes === 8 &&
+          payload.sha256 === "a".repeat(64) &&
+          payload.mimeType === "image/jpeg",
+        "non-workflow attempts belong only to SQL placeholders",
+      );
+      requireCheck(
+        item.state === "retry_wait" && item.last_error === "processing_failed",
+        "missing fixture bytes stay retryable",
+      );
+      placeholders++;
+    }
+    console.log(
+      `workflow checkpoint: ${placeholders} metadata-only concurrency fixtures awaiting retry`,
     );
     for (const actor of [manager, outsider]) {
       const reader = client(local.ANON_KEY);

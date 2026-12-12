@@ -545,7 +545,9 @@ try {
     "map, keyboard, pointer and server start passed",
     "original photo saved locally",
     "offline reload restored the job, original and both cards",
-    "case and original isolated between synthetic accounts",
+    "case and original denied to outsider and signed-out reader",
+    "self-approval denied and submission unchanged",
+    "approval, PDF and all ZIP entries match submission two",
     "lost photo receipt recovered with one verified upload",
     "other jobs and version histories unchanged",
   ]);
@@ -562,7 +564,7 @@ try {
       }
       if (line.startsWith("at ") || /^\d+\) /.test(line)) {
         const source = line.match(
-          /(customer-pages|customers|planning|workflow)-local\.spec\.ts:(\d+):\d+/,
+          /((?:customer-pages|customers|planning|workflow)-local\.spec|check-workflow-report)\.ts:(\d+):\d+/,
         );
         if (source)
           console.error(`Browser acceptance failed in ${source[1]} at line ${source[2]}.`);

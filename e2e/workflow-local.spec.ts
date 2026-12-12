@@ -1,9 +1,9 @@
 import { expect, test, type Dialog, type Locator, type Page, type Route } from "@playwright/test";
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
-import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
+import { checkWorkflowReport } from "./check-workflow-report";
 import { fixture, login, type FixtureActor, type LocalFixture } from "./disposable-local-fixture";
 import { syntheticPhoto } from "./synthetic-photo";
 import { readZip } from "./read-zip";
@@ -80,7 +80,70 @@ async function verifyPrivateOriginal(
   } finally {
     await outsider.auth.signOut({ scope: "local" });
   }
-  console.info("workflow checkpoint: case and original isolated between synthetic accounts");
+  const anonymous = createClient(data.api.url, data.api.anonKey, {
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+  });
+  const loggedOut = await readRows(anonymous);
+  if (!loggedOut.every(({ data, error }) => (error ? error.code === "42501" : data?.length === 0)))
+    throw new Error("Synthetic case data must not be readable without a session.");
+  const guest = await anonymous.storage.from("project-media").download(path);
+  if (
+    guest.data !== null ||
+    guest.error?.name !== "StorageApiError" ||
+    !(
+      [401, 403, 404].includes(Number(guest.error.status)) ||
+      (guest.error.status === 400 &&
+        ["401", "403", "404", "NoSuchKey", "AccessDenied"].includes(String(guest.error.statusCode)))
+    )
+  )
+    throw new Error("Private Storage must explicitly deny an anonymous original download.");
+  console.info("workflow checkpoint: case and original denied to outsider and signed-out reader");
+}
+
+async function checkSelfReview(worker: SupabaseClient, data: LocalFixture) {
+  const { actionId, projectId, organizationId } = data.workflow;
+  const scope = { action_id: actionId, project_id: projectId, organization_id: organizationId };
+  const packet = await worker
+    .from("work_order_submission_versions")
+    .select("id,plan_version_id,assignment_version_id,execution_revision_id,created_by")
+    .match(scope)
+    .eq("version", 1)
+    .single();
+  if (packet.error || packet.data.created_by !== data.field.id)
+    throw new Error("The employee must be the author of the first synthetic packet.");
+  const current = async () => {
+    const row = await worker
+      .from("work_order_lifecycle_versions")
+      .select("id,status,version,submission_version_id")
+      .match(scope)
+      .order("version", { ascending: false })
+      .limit(1)
+      .single();
+    if (row.error) throw new Error("Synthetic submission state unavailable.");
+    return row.data;
+  };
+  const submitted = await current();
+  expect(submitted).toMatchObject({ status: "submitted", submission_version_id: packet.data.id });
+  const decision = await worker.rpc("mutate_work_order_lifecycle", {
+    p_action_id: actionId,
+    p_project_id: projectId,
+    p_organization_id: organizationId,
+    p_expected_version: submitted.version,
+    p_request_id: randomUUID(),
+    p_values: {
+      operation: "review",
+      targetStatus: "approved",
+      submissionVersionId: packet.data.id,
+      planVersionId: packet.data.plan_version_id,
+      assignmentVersionId: packet.data.assignment_version_id,
+      executionRevisionId: packet.data.execution_revision_id,
+      reviewScope: "execution_and_documentation",
+      reason: "Syntetisk kontrol af adskillelse mellem egen udførelse og godkendelse.",
+    },
+  });
+  expect(decision.error?.code).toBe("42501");
+  expect(await current()).toEqual(submitted);
+  console.info("workflow checkpoint: self-approval denied and submission unchanged");
 }
 
 async function otherJobs(worker: SupabaseClient, data: LocalFixture) {
@@ -102,6 +165,9 @@ async function otherJobs(worker: SupabaseClient, data: LocalFixture) {
       "work_order_assignment_versions",
       "work_order_time_versions",
       "work_order_material_versions",
+      "work_order_visit_results",
+      "work_order_submission_versions",
+      "work_order_evidence_versions",
       "field_job_versions",
     ].map(async (table) => {
       const rows = await worker
@@ -116,7 +182,14 @@ async function otherJobs(worker: SupabaseClient, data: LocalFixture) {
   );
   if (!histories[0].some((row) => row.action_id === data.startActionId))
     throw new Error("The independent synthetic job must have a visible history.");
-  return { jobs: jobs.data, histories };
+  const photos = await worker
+    .from("field_photo_uploads")
+    .select("id,captured_action_id,received_at,payload")
+    .eq("project_id", projectId)
+    .neq("captured_action_id", actionId)
+    .order("id");
+  if (photos.error) throw new Error("Could not compare synthetic photo records.");
+  return { jobs: jobs.data, histories, photos: photos.data };
 }
 
 async function myJob(page: Page, actionId: string) {
@@ -606,6 +679,7 @@ test("employee corrects a returned job from the map and a separate manager appro
     task.getByRole("button", { name: "Godkend denne aflevering", exact: true }),
   ).toHaveCount(0);
 
+  await checkSelfReview(worker, data);
   const leaderContext = await browser.newContext({ viewport: { width: 1280, height: 900 } });
   try {
     const leader = await leaderContext.newPage();
@@ -712,28 +786,6 @@ test("employee corrects a returned job from the map and a separate manager appro
     const pdf = await download;
     const file = await pdf.path();
     if (!file) throw new Error("Synthetic report PDF was not downloaded.");
-    const bytes = new Uint8Array(await readFile(file));
-    const loading = getDocument({ data: bytes, useSystemFonts: false });
-    const document = await loading.promise;
-    let text = "";
-    try {
-      for (let index = 1; index <= document.numPages; index++) {
-        const content = await (await document.getPage(index)).getTextContent();
-        text += content.items.map((item) => ("str" in item ? item.str : "")).join(" ");
-      }
-    } finally {
-      await loading.destroy();
-    }
-    expect(text).toContain("Syntetisk dokumentationsjob");
-    expect(text).toContain("Fiktiv feltkunde");
-    expect(text).toContain("Fiktiv feltkontakt");
-    expect(text).toContain("FIKTIV-FELT-REF");
-    expect(text).toContain("Syntetisk stedkontrol");
-    expect(text).toContain("Syntetisk afslutningskontrol");
-    expect(text).toMatch(/Antal:\s*0/);
-    expect(text).toMatch(/Kontrolleret:\s*Nej/);
-    expect(text).toMatch(/Syntetiske prøvedata/i);
-    expect(text.replace(/\s/g, "")).toContain(sha256);
     const zipReady = leader.waitForEvent("download");
     await leader
       .getByRole("button", { name: "Hent ZIP med verificerede originalfotos", exact: true })
@@ -741,12 +793,17 @@ test("employee corrects a returned job from the map and a separate manager appro
     const zip = await zipReady;
     const zipPath = await zip.path();
     if (!zipPath) throw new Error("Synthetic originals ZIP was not downloaded.");
-    const originals = readZip(await readFile(zipPath));
-    expect(
-      [...originals.values()].some(
-        (bytes) => createHash("sha256").update(bytes).digest("hex") === sha256,
-      ),
-    ).toBe(true);
+    await checkWorkflowReport({
+      worker,
+      data,
+      uploadId,
+      sha256,
+      recordIds: records.data.map((row) => row.id),
+      correctedEvidence,
+      pdf: await readFile(file),
+      files: readZip(await readFile(zipPath)),
+    });
+    console.info("workflow checkpoint: approval, PDF and all ZIP entries match submission two");
     await mkdir("tmp/planning-e2e/screens", { recursive: true });
     await leader.screenshot({
       path: "tmp/planning-e2e/screens/workflow-report.png",
