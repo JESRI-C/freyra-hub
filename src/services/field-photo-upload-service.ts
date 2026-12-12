@@ -58,6 +58,15 @@ export async function uploadFieldPhoto(input: {
   let upload = parseFieldPhotoUpload(begun.data[0], projectId, uploadId);
   if (upload.created_by !== actor || JSON.stringify(upload.payload) !== JSON.stringify(payload))
     throw new Error("Uploadopgaven matcher ikke din fil og bruger.");
+  // A plan can be reopened under another account while begin is in flight.
+  const checkActive = async () => {
+    const current = await supabase!.auth.getSession();
+    if (input.signal?.aborted)
+      throw new Error("Uploaden er sat på pause. Behold originalfilen.");
+    if (current.error || current.data.session?.user.id !== actor || !current.data.session.access_token)
+      throw new Error("Sessionen er ændret. Behold originalen og genoptag med samme bruger.");
+  };
+  await checkActive();
   if (!upload.received_at) {
     // A previous TUS transfer may have completed before its response arrived.
     // Only a genuinely missing object is permission to send bytes again.
@@ -81,6 +90,7 @@ export async function uploadFieldPhoto(input: {
         signal: input.signal,
       });
       if (input.signal?.aborted) throw new Error("Uploaden er sat på pause. Behold originalfilen.");
+      await checkActive();
       finalized = await db.rpc("finalize_field_photo_upload", args);
     }
     if (finalized.error || !Array.isArray(finalized.data) || finalized.data.length !== 1)
@@ -106,10 +116,6 @@ export async function uploadFieldPhoto(input: {
       "Den gemte fils checksum matcher ikke originalen. Behold din fil; denne upload kræver afklaring.",
     );
   // A delayed verification must not acknowledge a paused or replaced local queue.
-  const current = await supabase.auth.getSession();
-  if (input.signal?.aborted)
-    throw new Error("Uploaden er sat på pause. Behold originalfilen.");
-  if (current.error || current.data.session?.user.id !== actor || !current.data.session.access_token)
-    throw new Error("Sessionen er ændret. Behold originalen og genoptag med samme bruger.");
+  await checkActive();
   return { upload, receipt };
 }

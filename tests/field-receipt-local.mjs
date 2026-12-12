@@ -22,8 +22,9 @@ function setup(){
   supabase:{auth:{getSession:async()=>({data:{session:{user:{id:s.actor},access_token:'synthetic'}}})}},
   requireSupabaseUrl:()=>'',fieldPhotoUploadFailure:()=>Error('test'),
   createActorBoundSupabaseClient:()=>({rpc:async name=>{
-   if(name==='begin_field_photo_upload')return {data:[row()]};
+   if(name==='begin_field_photo_upload'){if(s.mode==='earlySwitch')s.actor='Bo';return {data:[row()]};}
    assert.equal(name,'finalize_field_photo_upload');
+   s.probes=(s.probes??0)+1;
    if(!s.partial.equals(bytes))return {error:{code:'P0002'}};
    s.saved=true;
    if(s.mode==='lost')throw Error('lost');
@@ -62,4 +63,16 @@ test('week of job A, Danish midnight and incomplete plans',()=>{
  assert.equal(day,'2026-12-14');assert.equal(planningWeek(day)[6],'2026-12-20');
  assert.equal(plannedOnDay({planned_start:day,planned_end:day},day),true);
  assert.equal(plannedOnDay({planned_start:day,planned_end:null},day),false);
+});
+test('account changed after begin must not probe finalize',async()=>{
+ const s=setup();s.mode='earlySwitch';await assert.rejects(s.run());assert.equal(s.probes??0,0)
+})
+import {visitConflicts} from '../src/lib/manager-work-order-planning.ts';
+test('overlap, one resource, rescheduling and boundary',()=>{
+ const a={id:'A',date:'2026-12-14',person:'Ida',gear:'GPS',start:540,end:600};
+ const b={...a,id:'B',gear:null},c={...a,id:'C',person:'Bo'};
+ assert.deepEqual(visitConflicts(a,[a,b,c]),[b,c]);
+ assert.deepEqual(visitConflicts({...a,start:600,end:660},[b,c]),[]);
+ assert.deepEqual(visitConflicts({...a,date:'2026-12-15'},[b,c]),[]);
+ assert.throws(()=>visitConflicts({...a,end:540},[]));
 });
