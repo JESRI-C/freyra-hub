@@ -29,6 +29,8 @@ export async function checkWorkflowReport({
   data,
   uploadId,
   sha256,
+  secondUploadId,
+  secondSha256,
   recordIds,
   correctedEvidence,
   pdf,
@@ -42,6 +44,8 @@ export async function checkWorkflowReport({
   };
   uploadId: string;
   sha256: string;
+  secondUploadId: string;
+  secondSha256: string;
   recordIds: string[];
   correctedEvidence: string;
   pdf: Buffer;
@@ -84,29 +88,64 @@ export async function checkWorkflowReport({
   expect(approved.basis_hash).not.toBe(returned.basis_hash);
   expect(approved.note).toBe("Syntetisk rettelse med præciseret dokumentation af stedkontrollen.");
 
-  // One upload documents two cards. The ZIP is keyed by evidence version, not by upload.
-  const links = z
+  // Both cards originally used the same photo. Only one link changes during correction.
+  expect(secondUploadId).not.toBe(uploadId);
+  expect(secondSha256).not.toBe(sha256);
+  const evidence = z
     .array(
-      z.object({
-        id: z.string().uuid(),
-        observation_version_id: z.string().uuid(),
-        version: z.number(),
-        reason: z.string(),
-        action_id: z.literal(actionId),
-        upload_id: z.literal(uploadId),
-        original_snapshot: z.object({
-          sha256: z.literal(sha256),
-          sizeBytes: z.number().positive(),
-        }),
-      }),
+      z
+        .object({
+          id: z.string().uuid(),
+          evidence_id: z.string().uuid(),
+          observation_version_id: z.string().uuid(),
+          observation_snapshot: z.object({ id: z.string().uuid() }).passthrough(),
+          version: z.number().int().positive(),
+          reason: z.string(),
+          action_id: z.literal(actionId),
+          state: z.literal("attached"),
+          upload_id: z.string().uuid(),
+          original_snapshot: z.object({
+            uploadId: z.string().uuid(),
+            sha256: z.string().regex(/^[a-f0-9]{64}$/),
+            sizeBytes: z.number().int().positive(),
+          }),
+        })
+        .passthrough(),
     )
-    .length(2)
-    .parse(approved.snapshot.evidence);
-  expect(links.map((link) => link.observation_version_id).sort()).toEqual([...recordIds].sort());
+    .length(2);
+  const initial = evidence.parse(returned.snapshot.evidence);
+  const links = evidence.parse(approved.snapshot.evidence);
   expect(new Set(recordIds).size).toBe(2);
-  expect(new Set(links.map((link) => link.id)).size).toBe(2);
+  for (const packet of [initial, links]) {
+    expect(packet.map((link) => link.observation_version_id).sort()).toEqual([...recordIds].sort());
+    expect(new Set(packet.map((link) => link.id)).size).toBe(2);
+    expect(new Set(packet.map((link) => link.evidence_id)).size).toBe(2);
+  }
+  for (const link of initial) {
+    expect(link).toMatchObject({
+      version: 1,
+      upload_id: uploadId,
+      original_snapshot: { uploadId, sha256 },
+      observation_snapshot: { id: link.observation_version_id },
+    });
+  }
   expect(links.map((link) => link.version).sort()).toEqual([1, 2]);
-  expect(links.find((link) => link.version === 2)?.reason).toBe(correctedEvidence);
+  for (const link of links) {
+    const previous = initial.find((row) => row.evidence_id === link.evidence_id);
+    if (!previous) throw new Error("Correction replaced a synthetic evidence identity.");
+    if (link.version === 1) {
+      expect(link).toEqual(previous);
+    } else {
+      expect(initial.map((row) => row.id)).not.toContain(link.id);
+      expect(link).toMatchObject({
+        observation_version_id: previous.observation_version_id,
+        upload_id: secondUploadId,
+        original_snapshot: { uploadId: secondUploadId, sha256: secondSha256 },
+        reason: correctedEvidence,
+      });
+      expect(link.observation_snapshot).toEqual(previous.observation_snapshot);
+    }
+  }
 
   const entry = (name: string) => {
     const bytes = files.get(name);
@@ -133,8 +172,8 @@ export async function checkWorkflowReport({
     expect(sources).toContainEqual(
       expect.objectContaining({
         id,
-        checksum: sha256,
-        title: "Originalfoto " + uploadId,
+        checksum: link.original_snapshot.sha256,
+        title: "Originalfoto " + link.upload_id,
         version: String(link.version),
       }),
     );
@@ -144,10 +183,12 @@ export async function checkWorkflowReport({
         sourceIds: [id],
       }),
     );
-    const name = "originaler/" + link.id + ".png";
+    const name = "originaler/" + link.id + ".jpg";
     expected.push(name);
-    expect(entry(name).length).toBe(link.original_snapshot.sizeBytes);
-    expect(digest(entry(name))).toBe(sha256);
+    const original = entry(name);
+    expect(original.length).toBe(link.original_snapshot.sizeBytes);
+    expect(original.readUInt16BE(0)).toBe(0xffd8);
+    expect(digest(original)).toBe(link.original_snapshot.sha256);
   }
   expect([...files.keys()].sort()).toEqual([...expected, "manifest.json"].sort());
   const manifest = json("manifest.json");
@@ -182,6 +223,14 @@ export async function checkWorkflowReport({
   expect(body).toContain("Kontrolsum" + pin.basisHash);
   expect(body).not.toContain(returned.id);
   expect(body).not.toContain(returned.basis_hash);
-  for (const link of links) expect(body).toContain("task-original:" + link.id);
-  expect(body.split("OriginalSHA-256:" + sha256)).toHaveLength(3);
+  // The PDF source register must pair each reference with its own checksum.
+  expect(body.split("OriginalSHA-256:")).toHaveLength(3);
+  for (const link of links) {
+    const heading = "task-original:" + link.id + ":Originalfoto" + link.upload_id;
+    const parts = body.split(heading);
+    expect(parts).toHaveLength(2);
+    expect(parts[1].match(/OriginalSHA-256:([a-f0-9]{64})/)?.[1]).toBe(
+      link.original_snapshot.sha256,
+    );
+  }
 }

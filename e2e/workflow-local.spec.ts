@@ -5,7 +5,7 @@ import { mkdir, readFile } from "node:fs/promises";
 import { isDeepStrictEqual } from "node:util";
 import { checkWorkflowReport } from "./check-workflow-report";
 import { fixture, login, type FixtureActor, type LocalFixture } from "./disposable-local-fixture";
-import { syntheticPhoto } from "./synthetic-photo";
+import { syntheticPhoto, syntheticFieldJpeg } from "./synthetic-photo";
 import { readZip } from "./read-zip";
 
 async function localActor(data: LocalFixture, actor: FixtureActor) {
@@ -201,13 +201,123 @@ async function myJob(page: Page, actionId: string) {
   return card;
 }
 
+async function switchAccountsWithPendingDrafts(
+  page: Page,
+  data: LocalFixture,
+  queue: Locator,
+  jobs: Locator,
+) {
+  const fieldPage = page.url();
+  const context = page.context();
+  const send = queue.getByRole("checkbox", { name: /^Send automatisk for mine gemte sager/ });
+  const prepare = page.getByRole("button", { name: "Klargør sagen til offlinebrug", exact: true });
+  const signOut = async () => {
+    await page.getByRole("link", { name: "Dashboard og login", exact: true }).click();
+    const response = page.waitForResponse(
+      (r) =>
+        r.url().startsWith(data.api.url + "/auth/v1/logout") && r.request().method() === "POST",
+    );
+    await page.getByTitle("Log ud", { exact: true }).click();
+    expect((await response).ok()).toBe(true);
+    await expect(page).toHaveURL(/\/login(?:\?|$)/);
+  };
+  await send.uncheck();
+  await expect(send).not.toBeChecked();
+  await context.setOffline(false);
+  await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(true);
+  await signOut();
+  await login(page, data.manager, data.organization);
+  await page.goto(fieldPage);
+  await expect(prepare).toBeEnabled();
+  await expect(queue).toHaveCount(0);
+  await prepare.click();
+  await expect(page.getByText(/^Sagen og programfilerne er gemt til feltbrug\./)).toBeVisible({
+    timeout: 150_000,
+  });
+  const checkEmpty = async () => {
+    await expect(queue.getByRole("heading", { name: /^Telefonens kø · 0 afventer/ })).toBeVisible();
+    await expect(queue.getByRole("listitem")).toHaveCount(0);
+    await expect(queue.getByRole("button", { name: "Hent original", exact: true })).toHaveCount(0);
+    const selector = jobs.getByLabel("Jobkort i opgavepakken", { exact: true });
+    await selector.selectOption(data.workflow.cardIds[0]);
+    await expect(jobs.getByLabel(/Forhold på stedet.*nødvendigt/)).toHaveValue("");
+    await selector.selectOption(data.workflow.cardIds[1]);
+    await expect(jobs.getByLabel(/Antal.*nødvendigt/)).toHaveValue("");
+    await expect(jobs.getByLabel(/Kontrolleret.*nødvendigt/)).toHaveValue("");
+  };
+  await checkEmpty();
+  await context.setOffline(true);
+  expect((await page.reload({ waitUntil: "domcontentloaded" }))?.fromServiceWorker()).toBe(true);
+  await checkEmpty();
+  await context.setOffline(false);
+  await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(true);
+  await signOut();
+  await login(page, data.field, data.organization);
+  await page.goto(fieldPage);
+  await expect(prepare).toBeEnabled();
+  await expect(queue).toHaveCount(0);
+  // App logout signs out the actor's other sessions too. Make a fresh independent observer.
+  const observer = await localActor(data, data.field);
+  for (const [table, column] of [
+    ["field_photo_uploads", "captured_action_id"],
+    ["field_job_versions", "action_id"],
+  ]) {
+    const result = await observer
+      .from(table)
+      .select("id")
+      .eq("project_id", data.workflow.projectId)
+      .eq(column, data.workflow.actionId);
+    if (result.error || result.data.length !== 0)
+      throw new Error("A pending draft was transferred before its owner resumed.");
+  }
+  console.info(
+    "workflow checkpoint: manager saw no employee drafts on the same phone online or offline",
+  );
+  return observer;
+}
+
 async function retryPhotoAfterLostReceipt(
   page: Page,
   photo: Locator,
   api: string,
   expectedHash: string,
+  expectedBytes: number,
 ) {
   const context = page.context();
+  const chunkSize = 6 * 1024 * 1024;
+  expect(expectedBytes).toBeGreaterThan(chunkSize);
+  expect(expectedBytes).toBeLessThan(2 * chunkSize);
+  const tus = (url: URL) =>
+    url.origin === api && url.pathname.startsWith("/storage/v1/upload/resumable/");
+  let interrupted: string | undefined;
+  let confirmedOffset = false;
+  let resumed = false;
+  const dropChunk = async (route: Route) => {
+    const request = route.request();
+    if (
+      request.method() === "PATCH" &&
+      !interrupted &&
+      Number(request.headers()["upload-offset"]) === chunkSize
+    ) {
+      interrupted = request.url();
+      await route.abort("connectionreset");
+      return;
+    }
+    await route.continue();
+  };
+  const observeResume = (response: import("@playwright/test").Response) => {
+    if (!interrupted || response.url() !== interrupted || !response.ok()) return;
+    const method = response.request().method();
+    const offset = Number(response.headers()["upload-offset"]);
+    if (method === "HEAD" && offset === chunkSize) confirmedOffset = true;
+    if (
+      method === "PATCH" &&
+      confirmedOffset &&
+      offset === expectedBytes &&
+      Number(response.request().headers()["upload-offset"]) === chunkSize
+    )
+      resumed = true;
+  };
   const pattern = `${api}/rest/v1/rpc/finalize_field_photo_upload*`;
   let lostUploadId: string | undefined;
   const interrupt = async (route: Route) => {
@@ -219,10 +329,17 @@ async function retryPhotoAfterLostReceipt(
     lostUploadId = route.request().postDataJSON().p_upload_id;
     await route.abort("failed");
   };
+  context.on("response", observeResume);
+  await context.route(tus, dropChunk);
   await context.route(pattern, interrupt);
   try {
-    await context.setOffline(false);
+    // Reopening the case unlocks the original user's queue and restarts delivery.
+    await page.getByRole("button", { name: "Klargør sagen til offlinebrug", exact: true }).click();
     await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(true);
+    await expect.poll(() => resumed, { timeout: 90_000 }).toBe(true);
+    console.info(
+      "workflow checkpoint: interrupted photo resumed from the confirmed six MiB offset",
+    );
     await expect.poll(() => lostUploadId, { timeout: 90_000 }).toBeTruthy();
     const retry = photo.getByRole("button", { name: "Prøv samme registrering igen", exact: true });
     await expect(retry).toBeVisible();
@@ -239,6 +356,8 @@ async function retryPhotoAfterLostReceipt(
     return lostUploadId;
   } finally {
     await context.unroute(pattern, interrupt);
+    await context.unroute(tus, dropChunk);
+    context.off("response", observeResume);
   }
 }
 
@@ -310,15 +429,19 @@ test("employee corrects a returned job from the map and a separate manager appro
     new Date(),
   );
   const { actionId, projectId, cardIds } = data.workflow;
-  const photo = syntheticPhoto();
+  const tile = syntheticPhoto();
+  const photo = await syntheticFieldJpeg("overview");
+  const secondPhoto = await syntheticFieldJpeg("correction");
+  const secondSha256 = createHash("sha256").update(secondPhoto).digest("hex");
   const sha256 = createHash("sha256").update(photo).digest("hex");
-  const worker = await localActor(data, data.field);
+  expect(secondSha256).not.toBe(sha256);
+  let worker = await localActor(data, data.field);
   const initialOtherJobs = await otherJobs(worker, data);
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.setViewportSize({ width: 390, height: 844 });
   await page.route("https://*.tile.openstreetmap.org/**", (route) =>
-    route.fulfill({ status: 200, contentType: "image/png", body: photo }),
+    route.fulfill({ status: 200, contentType: "image/png", body: tile }),
   );
   await login(page, data.field, data.organization);
   await page.goto("/opgaver");
@@ -404,7 +527,7 @@ test("employee corrects a returned job from the map and a separate manager appro
   await expect(photos.getByLabel("Tag originalfoto til feltkøen", { exact: true })).toBeEnabled();
   await photos
     .getByLabel("Tag originalfoto til feltkøen", { exact: true })
-    .setInputFiles({ name: "syntetisk-arbejdsfoto.png", mimeType: "image/png", buffer: photo });
+    .setInputFiles({ name: "syntetisk-arbejdsfoto.jpg", mimeType: "image/jpeg", buffer: photo });
   await expect(photos.getByRole("status")).toContainText("1 af 1 originaler er gemt på telefonen.");
   console.info("workflow checkpoint: original photo saved locally");
   const selector = jobs.getByLabel("Jobkort i opgavepakken", { exact: true });
@@ -466,7 +589,15 @@ test("employee corrects a returned job from the map and a separate manager appro
   await expect(jobs.getByLabel(/Kontrolleret.*nødvendigt/)).toHaveValue("false");
   console.info("workflow checkpoint: offline reload restored the job, original and both cards");
 
-  const lostUploadId = await retryPhotoAfterLostReceipt(page, queuedPhoto, data.api.url, sha256);
+  await worker.auth.signOut({ scope: "local" });
+  worker = await switchAccountsWithPendingDrafts(page, data, queue, jobs);
+  const lostUploadId = await retryPhotoAfterLostReceipt(
+    page,
+    queuedPhoto,
+    data.api.url,
+    sha256,
+    photo.length,
+  );
 
   await expect
     .poll(
@@ -686,9 +817,25 @@ test("employee corrects a returned job from the map and a separate manager appro
     leader.on("pageerror", (error) => errors.push(error.message));
     await login(leader, data.manager, data.organization);
     const reviewUrl = `/app/projects/${projectId}?tab=handlinger&task=${actionId}&work=submission`;
-    const returnReason = "Præcisér, hvilken stedkontrol originalfotoet dokumenterer.";
-    const correctedEvidence = "Originalfotoet dokumenterer den syntetiske stedkontrol i jobkortet.";
+    const returnReason =
+      "Tilføj et særskilt originalfoto fra stedkontrollen, så begge jobkort er dokumenteret.";
+    const correctedEvidence =
+      "Det nye originalfoto dokumenterer den syntetiske stedkontrol i jobkortet.";
     await leader.goto(reviewUrl);
+    const manager = await localActor(data, data.manager);
+    try {
+      const received = await manager.storage
+        .from("project-media")
+        .download(uploaded.data.storage_path);
+      if (received.error) throw new Error("Manager could not review the submitted original.");
+      expect(
+        createHash("sha256")
+          .update(new Uint8Array(await received.data.arrayBuffer()))
+          .digest("hex"),
+      ).toBe(sha256);
+    } finally {
+      await manager.auth.signOut({ scope: "local" });
+    }
     await leader.getByRole("button", { name: "Returnér med mangler", exact: true }).click();
     await leader
       .getByLabel("Gennemgået omfang, resultat og eventuelle mangler", { exact: true })
@@ -705,20 +852,97 @@ test("employee corrects a returned job from the map and a separate manager appro
     await task.getByRole("button", { name: "Genåbn til rettelse", exact: true }).click();
     await task
       .getByLabel("Begrundelse for afleveringshandlingen", { exact: true })
-      .fill("Præciserer koblingen mellem stedkontrol og originalfoto.");
+      .fill("Tilføjer en ny original til stedkontrollen og bevarer den første aflevering.");
     await task.getByRole("button", { name: "Gem afleveringshandling", exact: true }).click();
     await expect(
       task.getByRole("heading", { name: "Ret den genåbnede aflevering", exact: true }),
     ).toBeVisible();
+    await task.getByRole("link", { name: "Fotos og jobkort på opgaven", exact: true }).click();
+    await expect(page).toHaveURL(new RegExp(`/felt\\?.*task=${actionId}`));
+    await page.getByRole("button", { name: "Opdater sagen til offlinebrug", exact: true }).click();
+    await expect(page.getByText(/^Sagen og programfilerne er gemt til feltbrug\./)).toBeVisible({
+      timeout: 150_000,
+    });
+    await expect(photos.getByRole("radio", { name: /Opgaven:/ })).toBeChecked();
+    const input = photos.getByLabel("Tag originalfoto til feltkøen", { exact: true });
+    await expect(input).toBeEnabled();
+    await input.setInputFiles({
+      name: "syntetisk-rettelse.jpg",
+      mimeType: "image/jpeg",
+      buffer: secondPhoto,
+    });
+    await expect(photos.getByRole("status")).toContainText(
+      "1 af 1 originaler er gemt på telefonen.",
+    );
+    await expect(queue.getByRole("listitem").filter({ hasText: "syntetisk-rettelse" })).toHaveCount(
+      1,
+    );
+    await expect(queue.getByRole("heading", { name: /^Telefonens kø · 0 afventer/ })).toBeVisible({
+      timeout: 90_000,
+    });
+    const afterCorrection = await worker
+      .from("field_photo_uploads")
+      .select("id,storage_path,received_at,payload")
+      .eq("project_id", projectId)
+      .eq("captured_action_id", actionId);
+    if (
+      afterCorrection.error ||
+      afterCorrection.data.length !== 2 ||
+      !afterCorrection.data.every((row) => row.received_at)
+    )
+      throw new Error("Two completed synthetic originals required.");
+    const second = afterCorrection.data.find((row) => row.id !== uploadId);
+    if (!second || second.payload.sha256 !== secondSha256)
+      throw new Error("Corrected synthetic original is missing.");
+    const secondUploadId = second.id;
+    const receipts = await worker
+      .from("field_photo_receipts")
+      .select("upload_id,sha256,status")
+      .in("upload_id", [uploadId, secondUploadId]);
+    expect(receipts.error).toBeNull();
+    expect(receipts.data).toHaveLength(2);
+    expect(receipts.data).toEqual(
+      expect.arrayContaining([
+        { upload_id: uploadId, sha256, status: "verified" },
+        { upload_id: secondUploadId, sha256: secondSha256, status: "verified" },
+      ]),
+    );
+    await verifyPrivateOriginal(data, worker, second, secondSha256);
+    console.info("workflow checkpoint: corrected job has exactly two distinct verified originals");
+    task = await myJob(page, actionId);
     const documentation = task.locator("summary").filter({ hasText: /^Dokumentation$/ });
     if (!(await documentation.evaluate((summary) => summary.closest("details")?.open))) {
       await documentation.click();
     }
     const correction = task.getByRole("region", { name: "Opgavens dokumentation", exact: true });
-    await correction.getByRole("button", { name: "Ret kobling", exact: true }).first().click();
+    const originalSite = correction.getByRole("article").filter({
+      has: page.getByRole("heading", {
+        name: "Syntetisk stedkontrol · kobling version 1",
+        exact: true,
+      }),
+    });
+    await originalSite.getByRole("button", { name: "Ret kobling", exact: true }).click();
+    const siteRecord = records.data.find((row) => row.values.condition);
+    if (!siteRecord) throw new Error("Synthetic site observation unavailable.");
+    await expect(correction.getByRole("combobox", { name: /^Gemt feltregistrering/ })).toHaveValue(
+      siteRecord.id,
+    );
+    await correction
+      .getByRole("combobox", { name: /^Verificeret originalfoto/ })
+      .selectOption(secondUploadId);
     await correction.getByLabel("Begrundelse", { exact: true }).fill(correctedEvidence);
     await correction.getByRole("button", { name: "Gem dokumentation", exact: true }).click();
     await expect(correction.getByText(correctedEvidence, { exact: true })).toBeVisible();
+    await expect(
+      correction.getByRole("heading", {
+        name: "Syntetisk stedkontrol · kobling version 2",
+        exact: true,
+      }),
+    ).toBeVisible();
+    await expect(originalSite).toBeVisible();
+    await expect(
+      originalSite.getByRole("button", { name: "Ret kobling", exact: true }),
+    ).toHaveCount(0);
     await task.getByRole("button", { name: "Gå til status og logbog", exact: true }).click();
     status = task.getByRole("region", { name: "Operationel status og logbog", exact: true });
     await status.getByRole("button", { name: "Bekræft udført", exact: true }).click();
@@ -798,6 +1022,8 @@ test("employee corrects a returned job from the map and a separate manager appro
       data,
       uploadId,
       sha256,
+      secondUploadId,
+      secondSha256,
       recordIds: records.data.map((row) => row.id),
       correctedEvidence,
       pdf: await readFile(file),
