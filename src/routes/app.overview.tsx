@@ -4,7 +4,8 @@ import { useState } from "react";
 import { ArrowRight, ChevronDown, FileText } from "lucide-react";
 import { Card, CardHeader } from "@/components/ui-bits";
 import { ManagerDashboard } from "@/components/project/ManagerDashboard";
-import { useAuth } from "@/lib/auth";
+import { useAuth, type Organization } from "@/lib/auth";
+import { canCreateProject } from "@/lib/project-create";
 
 export const Route = createFileRoute("/app/overview")({
   head: () => ({ meta: [{ title: "I dag | GoFreyra" }] }),
@@ -12,8 +13,8 @@ export const Route = createFileRoute("/app/overview")({
 });
 
 function DashboardPage() {
-  const { currentOrg, user, loading, authError } = useAuth();
-  if (loading)
+  const { currentOrg, user, loading, refreshing, authError } = useAuth();
+  if (loading || refreshing)
     return (
       <p role="status" className="p-6">
         Kontrollerer adgang…
@@ -30,14 +31,54 @@ function DashboardPage() {
       className="mx-auto w-full max-w-[1580px] min-w-0 space-y-5 px-3 py-5 sm:px-6 lg:py-7"
       key={user?.id + ":" + currentOrg?.id}
     >
-      {user && currentOrg && (
-        <>
-          <ManagerDashboard actorId={user.id} organizationId={currentOrg.id} />
-          <Portfolio actorId={user.id} organizationId={currentOrg.id} />
-        </>
-      )}
+      {user &&
+        currentOrg &&
+        (Array.isArray(currentOrg.projects) && currentOrg.projects.length === 0 ? (
+          <NoVisibleProjects organization={currentOrg} />
+        ) : (
+          <>
+            <ManagerDashboard actorId={user.id} organizationId={currentOrg.id} />
+            <Portfolio actorId={user.id} organizationId={currentOrg.id} />
+          </>
+        ))}
       <LavbundTile />
     </main>
+  );
+}
+
+function NoVisibleProjects({ organization }: { organization: Organization }) {
+  const canCreate = canCreateProject(organization.role);
+  return (
+    <section aria-labelledby="dashboard-title" className="space-y-5">
+      <h1 id="dashboard-title" className="text-3xl font-semibold">
+        I dag
+      </h1>
+      <div className="space-y-3 rounded-2xl border bg-card p-5 [overflow-wrap:anywhere]">
+        <h2 className="text-xl font-semibold">Ingen sager at vise i {organization.name}</h2>
+        <p className="text-muted-foreground">
+          {canCreate
+            ? "Åbn sagsoversigten, og vælg »Opret sag« for at komme i gang."
+            : "Bed en administrator om adgang, hvis du mangler en sag."}
+        </p>
+        <div className="flex flex-wrap gap-3">
+          {canCreate && (
+            <Link
+              to="/app/projects"
+              className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-primary px-4 font-medium text-primary-foreground hover:opacity-90"
+            >
+              Åbn sagsoversigten
+              <ArrowRight size={16} aria-hidden />
+            </Link>
+          )}
+          <Link
+            to="/opgaver"
+            className="inline-flex min-h-11 items-center rounded-lg border px-4 font-medium text-primary hover:bg-secondary"
+          >
+            Mine opgaver
+          </Link>
+        </div>
+      </div>
+    </section>
   );
 }
 

@@ -100,7 +100,6 @@ function readOverview(actorId: string, organizationId: string) {
     filters: emptyManagerWorkOrderFilters(),
     view: "board" as ManagerWorkOrderView,
     planningDay: currentPlanningDay(),
-    mapOrigin: undefined as string | undefined,
     selection: null as ManagerMapSelection | null,
   };
   try {
@@ -121,10 +120,6 @@ function readOverview(actorId: string, organizationId: string) {
     return {
       filters: filters.data,
       view: saved.view as ManagerWorkOrderView,
-      mapOrigin:
-        typeof saved.mapOrigin === "string" && uuid.test(saved.mapOrigin)
-          ? saved.mapOrigin
-          : undefined,
       planningDay:
         typeof saved.planningDay === "string" && planningWeek(saved.planningDay)
           ? saved.planningDay
@@ -341,8 +336,8 @@ export function ManagerWorkOrders({
   onViewChange,
 }: {
   view?: ManagerWorkOrderView;
-  initialMapProjectId?: string;
-  onViewChange?: (view: ManagerWorkOrderView) => void;
+  initialMapProjectId?: string | null;
+  onViewChange?: (view: ManagerWorkOrderView, project: string | null) => void;
 } = {}) {
   const { user, orgId, loading, authError } = useAuth();
   if (loading) return <p role="status">Kontrollerer din adgang…</p>;
@@ -361,7 +356,11 @@ export function ManagerWorkOrders({
     );
   return (
     <ManagerOrders
-      key={`${user.id}:${orgId}`}
+      key={JSON.stringify([
+        user.id,
+        orgId,
+        view === "map" ? (initialMapProjectId ?? "all") : "orders",
+      ])}
       actorId={user.id}
       organizationId={orgId}
       view={view}
@@ -381,16 +380,15 @@ function ManagerOrders({
   actorId: string;
   organizationId: string;
   view?: ManagerWorkOrderView;
-  initialMapProjectId?: string;
-  onViewChange?: (view: ManagerWorkOrderView) => void;
+  initialMapProjectId?: string | null;
+  onViewChange?: (view: ManagerWorkOrderView, project: string | null) => void;
 }) {
   const load = useServerFn(listManagerWorkOrders);
   const [saved] = useState(() => {
     const stored = readOverview(actorId, organizationId);
     if (
       requestedView !== "map" ||
-      !initialMapProjectId ||
-      stored.mapOrigin === initialMapProjectId ||
+      initialMapProjectId === undefined ||
       stored.filters.projectId === initialMapProjectId
     )
       return stored;
@@ -405,7 +403,7 @@ function ManagerOrders({
   const [planningDay, setPlanningDay] = useState(saved.planningDay);
   function setView(value: ManagerWorkOrderView) {
     setLocalView(value);
-    onViewChange?.(value);
+    onViewChange?.(value, filters.projectId);
   }
   const [selection, setSelection] = useState(saved.selection);
   const [mapViewport, setMapViewport] = useState<ManagerMapViewport | null>(null);
@@ -550,12 +548,20 @@ function ManagerOrders({
     try {
       sessionStorage.setItem(
         overviewKey(actorId, organizationId),
-        JSON.stringify({ filters, view, selection, planningDay, mapOrigin: initialMapProjectId }),
+        JSON.stringify({ filters, view, selection, planningDay }),
       );
     } catch {
       // The overview remains usable when browser storage is unavailable.
     }
-  }, [actorId, organizationId, filters, view, selection, planningDay, initialMapProjectId]);
+  }, [actorId, organizationId, filters, view, selection, planningDay]);
+  function applyFilters(next: typeof filters) {
+    setMapViewport(null);
+    if (next.projectId !== filters.projectId) {
+      setSelection(null);
+      if (view === "map") onViewChange?.("map", next.projectId);
+    }
+    setFilters(next);
+  }
   function showThisWeek() {
     const today = new Date();
     const monday = new Date(today);
@@ -698,8 +704,7 @@ function ManagerOrders({
           }
           setFilterError("");
           setSelectionNotice("");
-          setMapViewport(null);
-          setFilters(parsed.data);
+          applyFilters(parsed.data);
         }}
       >
         <div className="grid min-w-0 gap-3 sm:grid-cols-2 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)_auto]">
@@ -842,9 +847,8 @@ function ManagerOrders({
             className="min-h-11 text-sm font-medium underline underline-offset-4"
             onClick={() => {
               setDraft(emptyManagerWorkOrderFilters());
-              setFilters(emptyManagerWorkOrderFilters());
+              applyFilters(emptyManagerWorkOrderFilters());
               setFilterError("");
-              setMapViewport(null);
             }}
           >
             Nulstil filtre
@@ -974,8 +978,15 @@ function ManagerOrders({
       {tasks.isError && (
         <div role="alert" className="space-y-2 rounded-xl border p-4">
           <p>
-            Arbejdsordrerne kunne ikke hentes. Kontrollér forbindelsen og din projektlederadgang.
+            {denied
+              ? "Du har ikke adgang til arbejdsordrerne i dette udvalg."
+              : "Arbejdsordrerne kunne ikke hentes. Kontrollér forbindelsen og din projektlederadgang."}
           </p>
+          {denied && (
+            <Link to="/opgaver" className={button + " mr-2"}>
+              Gå til mine opgaver
+            </Link>
+          )}
           <button
             type="button"
             className={button}

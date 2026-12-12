@@ -1,11 +1,12 @@
 import { useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { Search } from "lucide-react";
+import { Map, Search } from "lucide-react";
 import {
   PROGRAM_AREAS,
   PROGRAM_FEATURES,
   programFeatureLink,
   programFeatureMatches,
+  projectMapShortcut,
   type ProgramFeature,
   SKYHOST_JOB_AREAS,
 } from "@/lib/program-map";
@@ -246,6 +247,7 @@ export function ProgramMap({
   );
 }
 function FeatureCard({ item, projectId }: { item: ProgramFeature; projectId?: string }) {
+  const mapLink = projectMapShortcut(item, projectId);
   return (
     <article className="grid min-w-0 items-center gap-3 py-4 lg:grid-cols-[minmax(0,1fr)_minmax(12rem,30%)]">
       <div>
@@ -258,8 +260,18 @@ function FeatureCard({ item, projectId }: { item: ProgramFeature; projectId?: st
         <p className="mt-1 text-sm leading-6">{item.purpose}</p>
         <p className="text-sm leading-6 text-muted-foreground">{item.output}</p>
       </div>
-      <div className="lg:text-right">
+      <div className={mapLink ? "flex flex-col items-start gap-1 lg:items-end" : "lg:text-right"}>
         <FeatureAction item={item} projectId={projectId} />
+        {mapLink && (
+          <Link
+            to={mapLink.to}
+            search={mapLink.search}
+            className={`inline-flex min-h-11 max-w-full items-center gap-2 rounded-lg px-2 py-2 text-sm font-medium text-primary underline underline-offset-4 ${focus}`}
+          >
+            <Map size={17} aria-hidden="true" className="shrink-0" />
+            {projectId ? "Åbn projektets geodatakort" : "Vælg projekt til geodatakortet"}
+          </Link>
+        )}
       </div>
     </article>
   );

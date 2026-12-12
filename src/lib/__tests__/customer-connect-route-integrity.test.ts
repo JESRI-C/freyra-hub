@@ -1,4 +1,6 @@
-import React from "react";
+// @vitest-environment jsdom
+import React, { act } from "react";
+import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -6,6 +8,13 @@ const state = vi.hoisted(() => ({
   demo: false,
   pathname: "/app/connect/integrations",
   projectId: "project-a" as string | null,
+  userId: "user",
+  orgId: "org-a",
+  projectError: false,
+  retry: vi.fn(),
+  setProject: vi.fn(),
+  mountCount: 0,
+  analyze: vi.fn(),
   alerts: [] as Array<Record<string, unknown>>,
   alertError: false,
   loaded: true,
@@ -22,11 +31,11 @@ const state = vi.hoisted(() => ({
 
 vi.mock("@/lib/auth", () => ({
   useAuth: () => ({
-    orgId: "org-a",
-    user: { id: "user" },
+    orgId: state.orgId,
+    user: { id: state.userId },
     refreshing: state.refreshing,
     currentOrg: {
-      id: "org-a",
+      id: state.orgId,
       name: "Testorganisation",
       role: "viewer",
       projects: state.authorizedProjects.map((id) => ({ id })),
@@ -57,20 +66,40 @@ vi.mock("@tanstack/react-query", () => ({
       return {
         data: [
           {
+            id: "project-b",
+            name: "Engen",
+            slug: "skallebaek-biodiversity-pilot",
+            organization_id: state.orgId,
+            status: "active",
+            geometry_centroid_lat: 54,
+            geometry_centroid_lng: 10,
+          },
+          {
             id: "project-a",
-            name: "Pilot",
+            name: "Prøvepark Nord",
+            organization_id: state.orgId,
+            status: "Aktiv",
             slug: "pilot",
             geometry_centroid_lat: 55,
             geometry_centroid_lng: 9,
           },
+          {
+            id: "wrong-org",
+            name: "Anden organisation",
+            organization_id: "org-c",
+            status: "active",
+          },
         ],
-        isLoading: false,
+        isLoading: !state.loaded,
+        isSuccess: state.loaded && !state.projectError,
+        isError: state.projectError,
+        refetch: state.retry,
       };
     return { data: [], isSuccess: true, isError: false, isLoading: false, refetch: vi.fn() };
   },
 }));
 vi.mock("@/lib/connect-context", () => ({
-  useConnectContext: () => ({ projectId: state.projectId }),
+  useConnectContext: () => ({ projectId: state.projectId, setProject: state.setProject }),
 }));
 vi.mock("@/lib/data-mode", () => ({
   get isDemoDataEnabled() {
@@ -105,9 +134,17 @@ vi.mock("@/hooks/useMapEditor", () => ({
 }));
 vi.mock("@/hooks/useNdvi", () => ({ useNdvi: () => ({ ndvi: null }) }));
 vi.mock("@/hooks/useFullAnalysis", () => ({
-  useFullAnalysis: () => ({ ...state.analysis, run: vi.fn(), isRunning: false }),
+  useFullAnalysis: (project: { id: string }) => {
+    state.analyze(project.id);
+    return { ...state.analysis, run: vi.fn(), isRunning: false };
+  },
 }));
-vi.mock("@/components/maps/MapEditorMap", () => ({ MapEditorMap: () => null }));
+vi.mock("@/components/maps/MapEditorMap", () => ({
+  MapEditorMap: ({ projectId }: { projectId: string }) => {
+    const [instance] = React.useState(() => ++state.mountCount);
+    return React.createElement("div", { "data-map": projectId, "data-instance": instance });
+  },
+}));
 vi.mock("@/components/nature/SpeciesIdentifier", () => ({ SpeciesIdentifier: () => null }));
 vi.mock("@/components/ui/switch", () => ({ Switch: () => null }));
 vi.mock("@/components/ui/dialog", () => ({
@@ -177,6 +214,13 @@ beforeEach(() => {
   state.pathname = "/app/connect/integrations";
   state.demo = false;
   state.projectId = "project-a";
+  state.userId = "user";
+  state.orgId = "org-a";
+  state.projectError = false;
+  state.setProject.mockClear();
+  state.retry.mockClear();
+  state.analyze.mockClear();
+  state.mountCount = 0;
   state.alerts = [];
   state.alertError = false;
   state.loaded = true;
@@ -252,6 +296,89 @@ describe("customer alert dashboard", () => {
 });
 
 describe("map organization scope", () => {
+  it("uses the project from Connect even when Engen is first and has the legacy pilot slug", () => {
+    state.authorizedProjects = ["project-a", "project-b", "wrong-org"];
+    const html = renderRoute(MapRoute);
+    expect(html).toContain("Engen");
+    expect(html).toContain("Prøvepark Nord");
+    expect(html).not.toContain("Anden organisation");
+    expect(html).toContain('data-map="project-a"');
+    expect(state.analyze).toHaveBeenCalledWith("project-a");
+    expect(state.analyze).not.toHaveBeenCalledWith("project-b");
+  });
+  it.each([null, "unknown", "project-b", "wrong-org"])(
+    "never opens another map or analysis for %s",
+    (id) => {
+      state.projectId = id;
+      state.authorizedProjects = ["project-a", "wrong-org"];
+      const html = renderRoute(MapRoute);
+      expect(html).toContain("Vælg projekt");
+      expect(html).not.toContain("data-map=");
+      expect(html).not.toContain("Engen");
+      expect(html).not.toContain("Anden organisation");
+      if (id) expect(html).toContain("ikke tilgængeligt");
+      expect(state.analyze).not.toHaveBeenCalled();
+      expect(state.setProject).not.toHaveBeenCalled();
+    },
+  );
+  it("does not display cached projects while loading, on a read error or with no membership", () => {
+    state.loaded = false;
+    expect(renderRoute(MapRoute)).toContain("Indlæser projekter");
+    state.loaded = true;
+    state.projectError = true;
+    const html = renderRoute(MapRoute);
+    expect(html).toContain("Projekterne kunne ikke hentes");
+    expect(html).toContain("Prøv igen");
+    expect(html).not.toContain("Prøvepark Nord");
+    state.projectError = false;
+    state.projectId = null;
+    state.authorizedProjects = [];
+    expect(renderRoute(MapRoute)).toContain("ingen tilgængelige projekter");
+    expect(state.analyze).not.toHaveBeenCalled();
+  });
+  it("shares the selection with Connect, resets the editor on identity changes and retries errors", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const draw = () =>
+      act(async () =>
+        root.render(React.createElement(MapRoute.options.component as React.ComponentType)),
+      );
+    const instance = () => host.querySelector("[data-map]")?.getAttribute("data-instance");
+    try {
+      state.authorizedProjects = ["project-a", "project-b"];
+      await draw();
+      const select = host.querySelector("select")!;
+      expect(select.value).toBe("project-a");
+      await act(async () => {
+        select.value = "project-b";
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      expect(state.setProject).toHaveBeenCalledExactlyOnceWith("project-b");
+      expect(host.querySelector("[data-map]")?.getAttribute("data-map")).toBe("project-a");
+      const first = instance();
+      state.projectId = "project-b";
+      await draw();
+      expect(host.querySelector("[data-map]")?.getAttribute("data-map")).toBe("project-b");
+      expect(instance()).not.toBe(first);
+      const second = instance();
+      state.userId = "other";
+      await draw();
+      expect(instance()).not.toBe(second);
+      const third = instance();
+      state.orgId = "org-b";
+      await draw();
+      expect(instance()).not.toBe(third);
+      state.projectError = true;
+      await draw();
+      expect(instance()).toBeUndefined();
+      await act(async () => host.querySelector("button")!.click());
+      expect(state.retry).toHaveBeenCalledOnce();
+    } finally {
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    }
+  });
   it("omits cached cases outside the current membership and during refresh", () => {
     expect(renderRoute(MapRoute)).toContain('<option value="project-a"');
     state.authorizedProjects = [];

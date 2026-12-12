@@ -1,32 +1,39 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { CustomerWorkspace } from "@/components/project/CustomerWorkspace";
 import { useAuth } from "@/lib/auth";
-import { readDashboardProject } from "@/lib/dashboard-return";
 import {
   ManagerWorkOrders,
   type ManagerWorkOrderView,
 } from "@/components/project/ManagerWorkOrders";
 
+type WorkOrderSearch = {
+  view?: ManagerWorkOrderView | "customers";
+  project?: string;
+  scope?: "all";
+};
+
 export const Route = createFileRoute("/app/work-orders")({
   ssr: false,
   head: () => ({ meta: [{ title: "Arbejdsordrer — Freyra" }] }),
-  validateSearch: (
-    search: Record<string, unknown>,
-  ): { view?: ManagerWorkOrderView | "customers" } =>
-    typeof search.view === "string" &&
-    ["planning", "board", "list", "map", "customers"].includes(search.view)
-      ? { view: search.view as ManagerWorkOrderView | "customers" }
-      : {},
+  validateSearch: (search: Record<string, unknown>): WorkOrderSearch => {
+    if (search.view === "map") {
+      if (search.project !== undefined)
+        return { view: "map", project: typeof search.project === "string" ? search.project : "" };
+      return search.scope === "all" ? { view: "map", scope: "all" } : { view: "map" };
+    }
+    return typeof search.view === "string" &&
+      ["planning", "board", "list", "customers"].includes(search.view)
+      ? { view: search.view as WorkOrderSearch["view"] }
+      : {};
+  },
   component: WorkOrdersPage,
 });
 
 function WorkOrdersPage() {
-  const { view } = Route.useSearch();
-  const { currentOrg, currentProject, user } = useAuth();
-  const selected = user && currentOrg ? readDashboardProject(user.id, currentOrg.id) : null;
-  const mapProject = selected
-    ? currentOrg?.projects.find((project) => project.id === selected)
-    : currentProject;
+  const { view, scope } = Route.useSearch();
+  // ProjectContextBoundary resolves explicit links before mounting this page.
+  const { currentProject } = useAuth();
+  const mapProjectId = scope === "all" ? null : (currentProject?.id ?? null);
   const navigate = Route.useNavigate();
   return (
     <main className="mx-auto w-full max-w-[1600px] space-y-5 px-3 py-5 sm:px-6">
@@ -85,8 +92,18 @@ function WorkOrdersPage() {
       ) : (
         <ManagerWorkOrders
           view={view}
-          initialMapProjectId={view === "map" ? mapProject?.id : undefined}
-          onViewChange={(nextView) => void navigate({ search: { view: nextView }, replace: true })}
+          initialMapProjectId={view === "map" ? mapProjectId : undefined}
+          onViewChange={(nextView, project) =>
+            void navigate({
+              search:
+                nextView === "map"
+                  ? project
+                    ? { view: "map", project }
+                    : { view: "map", scope: "all" }
+                  : { view: nextView },
+              replace: true,
+            })
+          }
         />
       )}
     </main>

@@ -1,5 +1,5 @@
 import { Link, useRouterState } from "@tanstack/react-router";
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, useSyncExternalStore } from "react";
 import {
   LayoutDashboard,
   CalendarDays,
@@ -23,6 +23,7 @@ import {
   Columns3,
 } from "lucide-react";
 import { useAuth } from "@/lib/auth";
+import { readDashboardProject } from "@/lib/dashboard-return";
 import { workspaceStart } from "@/lib/workspace-start";
 import { canViewDevelopment } from "@/lib/development-access";
 import logoMark from "@/assets/pdf/gofreyra-logo-vandret.png";
@@ -111,10 +112,21 @@ const GROUPS: SidebarGroup[] = [
   },
 ];
 
+function subscribeDashboard(notify: () => void) {
+  window.addEventListener("gofreyra-dashboard-change", notify);
+  return () => window.removeEventListener("gofreyra-dashboard-change", notify);
+}
+
 function SidebarBody({ onNavigate }: { onNavigate?: () => void }) {
   const path = useRouterState({ select: (s) => s.location.pathname });
   const search = useRouterState({ select: (s) => s.location.search });
-  const { currentOrg: org } = useAuth();
+  const { currentOrg: org, user } = useAuth();
+  // Only a link opened from I dag should carry its filter to a different workspace.
+  const dashboardProject = useSyncExternalStore(
+    subscribeDashboard,
+    () => (path === "/app/overview" && user && org ? readDashboardProject(user.id, org.id) : null),
+    () => null,
+  );
   const field = workspaceStart(org) === "/opgaver";
   const activeItem = GROUPS.flatMap((group) => group.items)
     .filter((item) => {
@@ -153,7 +165,14 @@ function SidebarBody({ onNavigate }: { onNavigate?: () => void }) {
                 <Link
                   key={item.label}
                   to={item.to}
-                  search={item.search}
+                  search={
+                    dashboardProject &&
+                    item.search &&
+                    "view" in item.search &&
+                    item.search.view === "map"
+                      ? { view: "map", project: dashboardProject }
+                      : item.search
+                  }
                   activeOptions={{ exact: true, includeSearch: true }}
                   aria-current={active ? "page" : "false"}
                   onClick={onNavigate}

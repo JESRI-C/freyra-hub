@@ -92,6 +92,28 @@ describe("program overview", () => {
     )!;
     expect(link.getAttribute("href")).toBe("/app/projects?tool=work%3Asubmission");
   });
+  it("explains the watercourse panel and separates the review and geodata links for the current case", async () => {
+    const host = await render("project-a");
+    const articles = [...host.querySelectorAll("article")];
+    for (const title of [
+      "Vandløbets centerlinje og delstrækninger",
+      "Stedbundne vandløbsobservationer",
+    ]) {
+      const card = articles.find((item) => item.querySelector("h2")?.textContent === title)!;
+      expect(card.textContent).toContain("Faglig gennemgang");
+      expect(card.textContent).toContain("Åbn “Vandløbsstrækninger og fotoobservationer”");
+      expect(
+        [...card.querySelectorAll("a")].map((link) => [
+          link.textContent,
+          link.getAttribute("href"),
+        ]),
+      ).toEqual([
+        [`Åbn ${title}`, "/app/projects/project-a?step=gennemgang"],
+        ["Åbn projektets geodatakort", "/app/projects/map/project-a"],
+      ]);
+    }
+    expect(host.querySelectorAll('article a[href="/app/projects/map/project-a"]')).toHaveLength(3);
+  });
   it("shows all ten Skyhost areas and links the implemented time registration", async () => {
     const host = await render("project-a");
     await act(async () =>

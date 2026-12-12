@@ -30,7 +30,9 @@ export type ProgramFeature = {
   output: string;
   status: "existing" | "partial" | "unlinked" | "planned";
   destination?: ProgramDestination;
+  showProjectMapShortcut?: boolean;
 };
+const PROJECT_MAP_TOOL = "/app/projects/map/$slug";
 type RouteRow = [path: string, title: string, purpose: string, output: string, selectAt?: string];
 function pages(areaId: string, question: string, rows: RouteRow[]): ProgramFeature[] {
   return rows.map(
@@ -103,7 +105,7 @@ export const PROGRAM_PAGES: ProgramFeature[] = [
       "/app/projects",
     ],
     [
-      "/app/projects/map/$slug",
+      PROJECT_MAP_TOOL,
       "Projektets geodatakort",
       "Se et valgt projekts område og geodata.",
       "Et kort knyttet til det konkrete projekt.",
@@ -939,26 +941,31 @@ export const SKYHOST_JOB_AREAS = [
     planned: false,
   },
 ] as const;
+const watercourseGuide =
+  "Du kommer til Faglig gennemgang. Åbn “Vandløbsstrækninger og fotoobservationer” længere nede på siden.";
 export const INTEGRATION_FEATURES: ProgramFeature[] = [
   {
     id: "integration:watercourse",
     areaId: "professional",
     title: "Vandløbets centerlinje og delstrækninger",
     question: "Hvordan afgrænses arbejdet langs vandløbet?",
-    purpose: "Åbn Vandløbsstrækninger og fotoobservationer under Faglig gennemgang.",
-    output: "Se vandløbets forløb. Redigering af centerlinjen kræver skriveadgang.",
+    purpose: watercourseGuide,
+    output: "Se de gemte delstrækninger. Du skal have skriveadgang for at ændre centerlinjen.",
     status: "partial",
     destination: { kind: "project", view: { kind: "step", id: "gennemgang" } },
+    showProjectMapShortcut: true,
   },
   {
     id: "integration:watercourse-observations",
     areaId: "professional",
     title: "Stedbundne vandløbsobservationer",
     question: "Hvilke forhold er observeret på vandløbet?",
-    purpose: "Åbn Vandløbsstrækninger og fotoobservationer, og sammenhold fotos med stedet.",
-    output: "Observationer på en delstrækning med tilhørende billeder og vurdering.",
+    purpose: watercourseGuide,
+    output:
+      "Se kildefotos under “Fotoobservationer på delstrækninger”. Med skriveadgang kan du knytte et foto til en delstrækning.",
     status: "partial",
     destination: { kind: "project", view: { kind: "step", id: "gennemgang" } },
+    showProjectMapShortcut: true,
   },
   {
     id: "integration:species",
@@ -1046,6 +1053,12 @@ export function projectToolById(id: unknown) {
         (feature.destination?.kind === "route" &&
           feature.destination.selectAt === "/app/projects")),
   );
+}
+
+export function projectMapShortcut(feature: ProgramFeature, projectId?: string) {
+  if (!feature.showProjectMapShortcut) return;
+  const map = projectToolById(PROJECT_MAP_TOOL);
+  return map && programFeatureLink(map, projectId);
 }
 
 export function programFeatureLink(

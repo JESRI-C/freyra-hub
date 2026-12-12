@@ -609,8 +609,35 @@ describe("manager work orders across projects", () => {
     expect(host.textContent).toContain("Hele udvalget kunne ikke eksporteres");
   });
 
-  it("viser samme sag i jobkort, projektkort og fotoatlas og skifter først ved anvendt filter", async () => {
+  it("lader aldrig en gammel kortvisning overstyre en valgt sag, heller ikke ved direkte skift", async () => {
+    sessionStorage.setItem(
+      `freyra-manager-work-orders/v1:${m.actor}:${m.org}`,
+      JSON.stringify({
+        view: "map",
+        mapOrigin: id(3),
+        filters: { ...emptyManagerWorkOrderFilters(), projectId: id(4), search: "Engen" },
+        selection: { actionId: task.action_id, projectId: id(4) },
+      }),
+    );
     await render({ view: "map", initialMapProjectId: id(3) });
+    expect(m.load.mock.calls[0][0].data.filters).toEqual({
+      ...emptyManagerWorkOrderFilters(),
+      projectId: id(3),
+    });
+    expect(field("Projekt").value).toBe(id(3));
+    m.load.mockResolvedValue(page([]));
+    await render({ view: "map", initialMapProjectId: id(4) });
+    expect(m.load.mock.calls.at(-1)![0].data.filters.projectId).toBe(id(4));
+    expect(field("Projekt").value).toBe(id(4));
+    expect(host.querySelector('[aria-label="Valgt arbejdsordre"]')).toBeNull();
+    await render({ view: "map", initialMapProjectId: null });
+    expect(m.load.mock.calls.at(-1)![0].data.filters.projectId).toBeNull();
+    expect(field("Projekt").value).toBe("");
+  });
+
+  it("viser samme sag i jobkort, projektkort og fotoatlas og skifter først ved anvendt filter", async () => {
+    const onViewChange = vi.fn();
+    await render({ view: "map", initialMapProjectId: id(3), onViewChange });
     expect(m.load.mock.calls[0][0].data.filters.projectId).toBe(id(3));
     const links = () =>
       Array.from(host.querySelectorAll('nav[aria-label="Kort og fotos i en sag"] a'));
@@ -625,17 +652,20 @@ describe("manager work orders across projects", () => {
     ]);
     await change("Projekt", id(4));
     expect(targets()[0][0]).toBe(id(3));
+    expect(onViewChange).not.toHaveBeenCalled();
     m.load.mockResolvedValue(page([]));
     await submit();
+    expect(onViewChange).toHaveBeenLastCalledWith("map", id(4));
     expect(targets()).toEqual([
       [id(4), { tab: "livekort" }],
       [id(4), { tab: "medier" }],
     ]);
     await act(async () => root.render(<div />));
-    await render({ view: "map", initialMapProjectId: id(3) });
+    await render({ view: "map", initialMapProjectId: id(4), onViewChange });
     expect(field("Projekt").value).toBe(id(4));
     expect(targets()[0][0]).toBe(id(4));
     await click("Nulstil filtre");
+    expect(onViewChange).toHaveBeenLastCalledWith("map", null);
     expect(targets()).toEqual([
       [undefined, { tool: "tab:livekort" }],
       [undefined, { tool: "tab:medier" }],
@@ -1002,6 +1032,7 @@ describe("manager work orders across projects", () => {
     expect(host.querySelector('[aria-label="Kortvisning af arbejdsordrer"]')).toBeNull();
     expect(host.querySelectorAll("article")).toHaveLength(0);
     expect(host.querySelectorAll("[data-map-task]")).toHaveLength(0);
+    expect(host.querySelector('[role="alert"] a')?.getAttribute("href")).toBe("/opgaver");
     expect(field("Projekt").querySelectorAll("option")).toHaveLength(1);
     expect(field("Udfører").querySelectorAll("option")).toHaveLength(1);
     expect(host.textContent).not.toContain("Hele udvalget:");

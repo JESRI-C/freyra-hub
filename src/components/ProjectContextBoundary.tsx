@@ -9,13 +9,25 @@ export function ProjectContextBoundary({ children }: { children: ReactNode }) {
   const location = useRouterState({ select: (s) => s.location });
   const search = location.search as Record<string, unknown>;
   const match = location.pathname.match(/^\/app\/projects\/(?:map\/|geometry\/)?([^/]+)\/?$/);
-  const requested = typeof search.project === "string" ? search.project : undefined;
+  const requested =
+    search.project === undefined
+      ? undefined
+      : typeof search.project === "string"
+        ? search.project
+        : "";
+  let slug: string | undefined;
+  try {
+    if (match) slug = decodeURIComponent(match[1]);
+  } catch {
+    // Never open the previous project when a shared URL is malformed.
+    slug = match?.[1];
+  }
   const selection = resolveProjectSelection(
     auth.organizations,
     auth.orgId,
     auth.projectId,
     requested,
-    match ? decodeURIComponent(match[1]) : undefined,
+    slug,
   );
   useEffect(() => {
     if (!selection.invalid && selection.projectId && selection.projectId !== projectId)
@@ -26,9 +38,17 @@ export function ProjectContextBoundary({ children }: { children: ReactNode }) {
       <div role="alert" className="p-6 space-y-3">
         <h2 className="font-semibold">Projektet er ikke tilgængeligt i den valgte kontekst</h2>
         <p>Vælg organisation og projekt igen. Der er ikke valgt et erstatningsprojekt.</p>
-        <Link to="/select" className="text-primary underline">
-          Vælg projekt
-        </Link>
+        <div className="flex flex-wrap gap-3">
+          <Link to="/select" className="inline-flex min-h-11 items-center rounded-lg border px-4">
+            Vælg projekt
+          </Link>
+          <Link
+            to="/opgaver"
+            className="inline-flex min-h-11 items-center rounded-lg bg-primary px-4 text-primary-foreground"
+          >
+            Gå til mine opgaver
+          </Link>
+        </div>
       </div>
     );
   if (selection.projectId !== projectId) return <p className="p-6">Indlæser projektvalg…</p>;
