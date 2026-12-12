@@ -24,6 +24,7 @@ vi.mock("@/components/project/ProjectMonitorCard", () => ({ ProjectMonitorCard: 
 
 describe("Funktionsoversigt og sagsvalg", () => {
   it.each([
+    ["Projektkort", "tab:livekort", "/app/projects/case-b", { tab: "livekort" }],
     ["Fotoatlas og upload", "tab:medier", "/app/projects/case-b", { tab: "medier" }],
     [
       "Aflevering",

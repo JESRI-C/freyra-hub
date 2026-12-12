@@ -100,6 +100,7 @@ function readOverview(actorId: string, organizationId: string) {
     filters: emptyManagerWorkOrderFilters(),
     view: "board" as ManagerWorkOrderView,
     planningDay: currentPlanningDay(),
+    mapOrigin: undefined as string | undefined,
     selection: null as ManagerMapSelection | null,
   };
   try {
@@ -120,6 +121,10 @@ function readOverview(actorId: string, organizationId: string) {
     return {
       filters: filters.data,
       view: saved.view as ManagerWorkOrderView,
+      mapOrigin:
+        typeof saved.mapOrigin === "string" && uuid.test(saved.mapOrigin)
+          ? saved.mapOrigin
+          : undefined,
       planningDay:
         typeof saved.planningDay === "string" && planningWeek(saved.planningDay)
           ? saved.planningDay
@@ -332,9 +337,11 @@ function OrderCard({
 
 export function ManagerWorkOrders({
   view,
+  initialMapProjectId,
   onViewChange,
 }: {
   view?: ManagerWorkOrderView;
+  initialMapProjectId?: string;
   onViewChange?: (view: ManagerWorkOrderView) => void;
 } = {}) {
   const { user, orgId, loading, authError } = useAuth();
@@ -358,6 +365,7 @@ export function ManagerWorkOrders({
       actorId={user.id}
       organizationId={orgId}
       view={view}
+      initialMapProjectId={initialMapProjectId}
       onViewChange={onViewChange}
     />
   );
@@ -367,15 +375,31 @@ function ManagerOrders({
   actorId,
   organizationId,
   view: requestedView,
+  initialMapProjectId,
   onViewChange,
 }: {
   actorId: string;
   organizationId: string;
   view?: ManagerWorkOrderView;
+  initialMapProjectId?: string;
   onViewChange?: (view: ManagerWorkOrderView) => void;
 }) {
   const load = useServerFn(listManagerWorkOrders);
-  const [saved] = useState(() => readOverview(actorId, organizationId));
+  const [saved] = useState(() => {
+    const stored = readOverview(actorId, organizationId);
+    if (
+      requestedView !== "map" ||
+      !initialMapProjectId ||
+      stored.mapOrigin === initialMapProjectId ||
+      stored.filters.projectId === initialMapProjectId
+    )
+      return stored;
+    return {
+      ...stored,
+      filters: { ...emptyManagerWorkOrderFilters(), projectId: initialMapProjectId },
+      selection: null,
+    };
+  });
   const [localView, setLocalView] = useState(saved.view);
   const view = requestedView ?? localView;
   const [planningDay, setPlanningDay] = useState(saved.planningDay);
@@ -526,12 +550,12 @@ function ManagerOrders({
     try {
       sessionStorage.setItem(
         overviewKey(actorId, organizationId),
-        JSON.stringify({ filters, view, selection, planningDay }),
+        JSON.stringify({ filters, view, selection, planningDay, mapOrigin: initialMapProjectId }),
       );
     } catch {
       // The overview remains usable when browser storage is unavailable.
     }
-  }, [actorId, organizationId, filters, view, selection, planningDay]);
+  }, [actorId, organizationId, filters, view, selection, planningDay, initialMapProjectId]);
   function showThisWeek() {
     const today = new Date();
     const monday = new Date(today);
@@ -563,6 +587,43 @@ function ManagerOrders({
       aria-label="Arbejdsordrer på tværs af projekter"
       className="min-w-0 space-y-5 [overflow-wrap:anywhere]"
     >
+      {view === "map" && (
+        <nav
+          aria-label="Kort og fotos i en sag"
+          className="flex flex-wrap items-center gap-2 rounded-xl border bg-card p-3 text-sm"
+        >
+          {calendarProject && !tasks.isError && !conflict ? (
+            <>
+              <span className="mr-auto min-w-0 font-semibold">{calendarProject.name}</span>
+              <Link
+                className={button}
+                to="/app/projects/$slug"
+                params={{ slug: calendarProject.id }}
+                search={{ tab: "livekort" }}
+              >
+                Projektkort
+              </Link>
+              <Link
+                className={button}
+                to="/app/projects/$slug"
+                params={{ slug: calendarProject.id }}
+                search={{ tab: "medier" }}
+              >
+                Fotoatlas
+              </Link>
+            </>
+          ) : (
+            <>
+              <Link className={button} to="/app/projects" search={{ tool: "tab:livekort" }}>
+                Vælg sag til projektkort
+              </Link>
+              <Link className={button} to="/app/projects" search={{ tool: "tab:medier" }}>
+                Vælg sag til fotoatlas
+              </Link>
+            </>
+          )}
+        </nav>
+      )}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <p className="text-sm text-muted-foreground">

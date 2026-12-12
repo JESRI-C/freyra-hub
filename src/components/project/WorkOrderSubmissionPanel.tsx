@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { useBlocker } from "@tanstack/react-router";
@@ -9,12 +9,13 @@ import {
   saveProjectWorkOrderSubmission,
 } from "@/lib/work-order-submission.functions";
 import { getProjectWorkOrderEvidenceOriginal } from "@/lib/work-order-evidence.functions";
-import { submissionGapLabels } from "@/lib/work-order-submission";
+import { submissionGapLabels, type SubmissionVersion } from "@/lib/work-order-submission";
 import { RequiredJobCards } from "./RequiredJobCards";
 import { workOrderProfileLabels } from "@/lib/work-order-plan";
 import { WorkOrderRequestError } from "@/lib/work-order-access";
 import type { ProjectScope } from "@/services/project-workspace-service";
 import { WorkOrderExecutionReference } from "./WorkOrderExecutionReference";
+import { PhotoInspectionHint } from "./PhotoInspectionHint";
 import { useWorkOrderEditorLock } from "./useWorkOrderEditorLock";
 import { WorkOrderReviewControls } from "./WorkOrderReviewControls";
 import { WORK_ORDER_PARTS, type WorkOrderView } from "@/lib/work-order-navigation";
@@ -71,6 +72,31 @@ export function WorkOrderSubmissionPanel({
   const [note, setNote] = useState("");
   const evidenceDetailsId = useId();
   const [inspectedId, setInspectedId] = useState<string>();
+  const [flaggedPhotos, setFlaggedPhotos] = useState(() => new Set<string>());
+  const flagPhoto = useCallback((key: string, flagged: boolean) => {
+    setFlaggedPhotos((previous) => {
+      if (previous.has(key) === flagged) return previous;
+      const next = new Set(previous);
+      if (flagged) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  }, []);
+  function photoKey(
+    packet: SubmissionVersion,
+    evidence: SubmissionVersion["snapshot"]["evidence"][number],
+  ) {
+    return JSON.stringify([
+      actorId,
+      scope.organizationId,
+      scope.projectId,
+      packet.action_id,
+      packet.id,
+      packet.version,
+      evidence.id,
+      evidence.original_snapshot.sha256,
+    ]);
+  }
   const inspectOrigin = useRef<HTMLAnchorElement | null>(null);
   const [busy, setBusy] = useState(false),
     [opening, setOpening] = useState(false);
@@ -142,6 +168,23 @@ export function WorkOrderSubmissionPanel({
     .flatMap((page) => page.items)
     .filter((row) => !selectedVersion || row.version === selectedVersion);
   const savedVersion = selectedVersion && !history.isError ? visibleVersions?.[0] : undefined;
+  function flaggedOriginals(packetId: string, version: number) {
+    if (!authorized || history.isError) return [];
+    const row = visibleVersions?.find(
+      (r) =>
+        r.id === packetId &&
+        r.version === version &&
+        r.action_id === actionId &&
+        r.organization_id === scope.organizationId &&
+        r.project_id === scope.projectId,
+    );
+    if (!row) return [];
+    return row.snapshot.evidence.flatMap((ev, index) =>
+      flaggedPhotos.has(photoKey(row, ev))
+        ? ["Foto " + (index + 1) + " (" + ev.original_snapshot.sha256.slice(0, 10) + "…)"]
+        : [],
+    );
+  }
   const savedApproval = useQuery({
     queryKey: [...key, "saved-approval", savedVersion?.id, savedVersion?.plan_version_id],
     queryFn: () => {
@@ -222,7 +265,7 @@ export function WorkOrderSubmissionPanel({
       if (alive.current) setBusy(false);
     }
   }
-  async function openOriginal(id: string) {
+  async function openOriginal(id: string, expectedSha256: string) {
     if (!authorized || reviewEditing || inFlight.current) return;
     inFlight.current = true;
     setOpening(true);
@@ -230,6 +273,8 @@ export function WorkOrderSubmissionPanel({
     try {
       const result = await originalFn({ data: { ...task, id, expectedActorId: actorId } });
       if (!alive.current) return;
+      if (!expectedSha256 || result.sha256 !== expectedSha256)
+        throw new Error("Originalen svarer ikke til den gemte aflevering. Genindlæs og prøv igen.");
       const link = document.createElement("a");
       link.href = result.url;
       link.target = "_blank";
@@ -316,6 +361,7 @@ export function WorkOrderSubmissionPanel({
           onEditing={setReviewEditing}
           onPhase={setReviewPhase}
           onInspectSubmission={inspectSubmission}
+          flaggedOriginals={flaggedOriginals}
           onOpenCorrection={!readOnly ? onOpenPart : undefined}
           onOpenSubmissionVersion={(version) => {
             if (version === requestedVersion) setShowAllForVersion(undefined);
@@ -554,11 +600,11 @@ export function WorkOrderSubmissionPanel({
                       actorId={actorId}
                       revisionId={row.execution_revision_id}
                     />
-                    {row.snapshot.evidence.map((ev) => (
+                    {row.snapshot.evidence.map((ev, photoIndex) => (
                       <div key={ev.id} className="space-y-2 border-t pt-3">
                         <h5 className="font-medium">
-                          {ev.observation_snapshot.template.title} · registrering version{" "}
-                          {ev.observation_snapshot.version}
+                          Foto {photoIndex + 1} · {ev.observation_snapshot.template.title} ·
+                          registrering version {ev.observation_snapshot.version}
                         </h5>
                         <p className="text-muted-foreground">
                           Nødvendige felter er markeret efter jobkortet på tidspunktet for
@@ -586,10 +632,27 @@ export function WorkOrderSubmissionPanel({
                           type="button"
                           className={button}
                           disabled={busy || opening || reviewEditing}
-                          onClick={() => void openOriginal(ev.id)}
+                          onClick={() => void openOriginal(ev.id, ev.original_snapshot.sha256)}
                         >
                           Åbn fastholdt originalfoto
                         </button>
+                        <PhotoInspectionHint
+                          key={photoKey(row, ev)}
+                          photoKey={photoKey(row, ev)}
+                          onFlag={flagPhoto}
+                          source={{
+                            jobId: row.action_id,
+                            version: row.version,
+                            sha256: ev.original_snapshot.sha256,
+                          }}
+                          disabled={
+                            busy ||
+                            opening ||
+                            reviewEditing ||
+                            reviewPhase === "approved" ||
+                            (savedVersion?.id === row.id && savedApproval.data === true)
+                          }
+                        />
                       </div>
                     ))}
                     <p className="text-muted-foreground">

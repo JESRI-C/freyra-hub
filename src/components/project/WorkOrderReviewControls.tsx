@@ -58,6 +58,7 @@ export function WorkOrderReviewControls({
   onPhase,
   onOpenSubmissionVersion,
   onInspectSubmission,
+  flaggedOriginals,
   onOpenCorrection,
   onOpenFollowUpPlan,
   onCreateApprovedFollowUp,
@@ -74,6 +75,7 @@ export function WorkOrderReviewControls({
   onPhase: (phase: WorkOrderStatus | undefined) => void;
   onOpenSubmissionVersion?: (version: number) => void;
   onInspectSubmission?: (id: string, origin: HTMLAnchorElement) => boolean;
+  flaggedOriginals?: (packetId: string, version: number) => string[];
   onOpenCorrection?: (part: "execution" | "evidence", note?: WorkOrderCorrectionNote) => void;
   onOpenFollowUpPlan?: () => void;
   onCreateApprovedFollowUp?: (packet: ApprovedFollowUpBasis) => void;
@@ -353,6 +355,21 @@ export function WorkOrderReviewControls({
       if (alive.current) setBusy(false);
     }
   }
+  const inspected = draft ? { id: draft.packetId, version: draft.packetVersion } : c?.packet;
+  const flagged =
+    authorized && inspected && (draft ? reviewing : canDecide)
+      ? (flaggedOriginals?.(inspected.id, inspected.version) ?? [])
+      : [];
+  const photoNotice = flagged.length > 0 && (
+    <div
+      role="note"
+      className="space-y-1 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950"
+    >
+      <p className="font-semibold">Efterse foto · afleveringsversion {inspected?.version}</p>
+      <p>{flagged.join(" · ")}</p>
+      <p>Billedforsøget har markeret disse originaler. Du foretager den faglige vurdering.</p>
+    </div>
+  );
   return (
     <section
       aria-label="Aflevering og faglig gennemgang"
@@ -406,6 +423,7 @@ export function WorkOrderReviewControls({
             !locked &&
             !disabledByParent &&
             submissionLink(c.packet.version, phase === "submitted" ? c.packet.id : undefined)}
+          {!draft && photoNotice}
           {c?.packet_current === false && (
             <p className="flex items-start gap-2 rounded-lg border border-warning/60 bg-warning/10 p-3 text-sm">
               <CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
@@ -578,6 +596,7 @@ export function WorkOrderReviewControls({
           <h4 className="font-semibold" id={decisionId}>
             {actionLabels[draft.action]} · afleveringsversion {draft.packetVersion}
           </h4>
+          {photoNotice}
           <p id={reasonHelpId} className="text-sm leading-6">
             {decisionHelp[draft.action]} {reviewing && "Skriv mindst 10 tegn."}
           </p>

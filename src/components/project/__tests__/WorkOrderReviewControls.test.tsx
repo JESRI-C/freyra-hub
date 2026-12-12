@@ -109,6 +109,23 @@ afterEach(async () => {
   host.remove();
 });
 describe("version-bound review on the existing task", () => {
+  it.each(["Returnér med mangler", "Godkend denne aflevering"])(
+    "viser F03 i beslutningen %s og skjuler advarslen ved mistet adgang",
+    async (action) => {
+      const packet = reviewContext().packet!;
+      const flaggedOriginals = vi.fn((id: string, version: number) =>
+        id === packet.id && version === packet.version ? ["Foto 3 (3333333333…)"] : [],
+      );
+      await render({ flaggedOriginals });
+      await click(action);
+      expect(host.querySelector('form [role="note"]')?.textContent).toContain("Foto 3");
+      expect(host.querySelectorAll('[role="note"]')).toHaveLength(1);
+      await render({ flaggedOriginals, parentAuthorized: false });
+      expect(host.textContent).not.toContain("Foto 3");
+      expect(m.mutate).not.toHaveBeenCalled();
+    },
+  );
+
   it("explains the decision for this version and counts only the trimmed reason", async () => {
     const context = reviewContext();
     m.context.mockResolvedValue({

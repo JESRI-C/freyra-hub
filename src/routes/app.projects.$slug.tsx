@@ -1022,6 +1022,7 @@ function ProjectDetailPage({
                     {project.organization_id ? (
                       <ProjectPhotoAtlas
                         key={projectId}
+                        actorId={accessUser?.id}
                         initialView={atlasView}
                         onRemember={rememberAtlas}
                         scope={{ organizationId: project.organization_id, projectId }}

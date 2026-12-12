@@ -46,3 +46,16 @@ it("accounts for missing coordinates without excluding zero or picking another p
     next: undefined,
   });
 });
+
+it("keeps incomplete or out-of-range coordinates in the list and off the map", () => {
+  const rows = [
+    { id: "zero", lat: 0, lon: 0 },
+    { id: "incomplete", lat: 0 },
+    { id: "bad-lat", lat: 91, lon: 0 },
+    { id: "bad-lon", lat: 0, lon: -181 },
+    { id: "nan", lat: NaN, lon: 1 },
+  ];
+  const view = atlasSelection(rows, "incomplete");
+  expect(view).toMatchObject({ index: 1, count: 5, located: 1, previous: "zero", next: "bad-lat" });
+  expect(view.missing.map((row) => row.id)).toEqual(["incomplete", "bad-lat", "bad-lon", "nan"]);
+});

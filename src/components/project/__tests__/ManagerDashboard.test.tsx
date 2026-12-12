@@ -4,10 +4,12 @@ import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ManagerWorkOrder, ManagerWorkOrderPage } from "@/lib/manager-work-orders";
+import { emptyManagerWorkOrderFilters } from "@/lib/manager-work-orders";
 import {
   clearDashboardReturn,
   readDashboardProject,
   readDashboardReturn,
+  saveDashboardReturn,
 } from "@/lib/dashboard-return";
 import {
   dashboardAssignment,
@@ -174,6 +176,29 @@ afterEach(async () => {
 });
 
 describe("Dashboard for projektlederen", () => {
+  it("adskiller ens jobtitler og genveje for skærmlæsere", async () => {
+    const jobs = Array.from({ length: 8 }, (_, index) => ({ ...make(index + 1), title: "Tilsyn" }));
+    load.mockResolvedValue(pages(jobs));
+    await render();
+    const labels = Array.from(
+      host.querySelectorAll("li a"),
+      (a) => a.getAttribute("aria-label") ?? a.textContent,
+    );
+    expect(new Set(labels).size).toBe(16);
+    expect(
+      labels.every((label) => label?.includes("Tilsyn") && label.includes(jobs[0].project_name)),
+    ).toBe(true);
+  });
+  it("giver ingen flyttebesked når det returnerede job bliver i det åbne udvalg", async () => {
+    load.mockResolvedValue(pages([make(1, "submitted"), make(2)]));
+    await render();
+    await leaveVia("#dashboard-job-" + id(1));
+    load.mockResolvedValue(pages([make(2), make(1, "returned")]));
+    await returnToDashboard();
+    expect(document.activeElement?.textContent).toBe("Job 1");
+    expect(host.querySelector("#dashboard-notice")?.textContent).toBe("");
+  });
+
   it("sorterer en aflevering før restancer uden at ændre kilden og bruger sagens og jobbets id", () => {
     const jobs = [
       { ...make(10), due_date: "2026-12-11" },
@@ -251,12 +276,95 @@ describe("Dashboard for projektlederen", () => {
     load.mockResolvedValueOnce(pages(jobs)).mockResolvedValueOnce(pages(jobs, 50));
     await render();
     // The sixth expansion crosses the page boundary: 8 + 6 × 8 = 56.
-    for (let i = 0; i < 6; i++) await click("Vis flere job");
+    for (let i = 0; i < 5; i++) await click("Vis flere job");
+    expect(host.querySelectorAll("li")).toHaveLength(48);
+    host.querySelector<HTMLButtonElement>("#dashboard-more")!.focus();
+    await click("Vis flere job");
+    expect(document.activeElement).toBe(host.querySelector('li[data-index="48"] a'));
     expect(load.mock.calls[1][0].data).toMatchObject({ cursor: id(149), selectionToken: token });
     expect(host.querySelectorAll("li")).toHaveLength(54);
     expect(
       new Set([...host.querySelectorAll("li a:first-child")].map((a) => a.textContent)).size,
     ).toBe(54);
+  });
+  it.each([9, 17])("flytter tastaturfokus til job 9 ved udvidelse af %i job", async (length) => {
+    load.mockResolvedValue(pages(Array.from({ length }, (_, i) => make(i + 1))));
+    await render();
+    host.querySelector<HTMLButtonElement>("#dashboard-more")!.focus();
+    await click("Vis flere job");
+    expect(document.activeElement?.textContent).toBe("Job 9");
+    expect(!!host.querySelector("#dashboard-more")).toBe(length > 16);
+  });
+  it.each([false, true])(
+    "respekterer om brugeren flyttede fokus under indlæsning (%s)",
+    async (move) => {
+      const jobs = Array.from({ length: 51 }, (_, i) => make(i + 1));
+      saveDashboardReturn({
+        actorId: id(1),
+        organizationId: id(2),
+        filters: emptyManagerWorkOrderFilters(),
+        order: "priority",
+        term: "",
+        limit: 50,
+        anchor: null,
+        scroll: 0,
+      });
+      let finish!: (page: ManagerWorkOrderPage) => void;
+      load.mockResolvedValueOnce(pages(jobs)).mockImplementationOnce(
+        () =>
+          new Promise<ManagerWorkOrderPage>((resolve) => {
+            finish = resolve;
+          }),
+      );
+      await returnToDashboard();
+      const button = host.querySelector<HTMLButtonElement>("#dashboard-more")!;
+      button.focus();
+      await act(async () => button.click());
+      await flush();
+      expect(button.getAttribute("aria-disabled")).toBe("true");
+      const search = host.querySelector<HTMLInputElement>("#dashboard-search")!;
+      if (move) search.focus();
+      await act(async () => finish(pages(jobs, 50)));
+      await flush();
+      expect(document.activeElement).toBe(
+        move ? search : host.querySelector('li[data-index="50"] a'),
+      );
+      expect(host.querySelector("#dashboard-more")).toBeNull();
+    },
+  );
+  it("viser hele sags- og medarbejdernavnet i de valgte filtre på alle skærmstørrelser", async () => {
+    const project = "Prøvepark Nord · Nordvestlige stisystem og den gamle jernbanebro";
+    const person = "Alexandra Christiansen Frederiksen-Jørgensen";
+    load.mockResolvedValue({
+      ...pages([make(1)]),
+      projects: [{ id: id(3), name: project }],
+      assignees: [{ id: id(6), name: person }],
+    });
+    await render();
+    await select("project", id(3));
+    await select("assignee", id(6));
+    for (const expanded of [false, true]) {
+      if (expanded) await click("Filtrér");
+      const summary = host.querySelector('[aria-label="Valgte filtre"]')!;
+      expect(summary.textContent).toContain(project);
+      expect(summary.textContent).toContain(person);
+      expect(summary.className).not.toContain("hidden");
+    }
+    await click("Nulstil");
+    expect(host.querySelector('[aria-label="Valgte filtre"]')).toBeNull();
+  });
+  it("kan prøve igen efter fejl ved første indlæsning eller afvist adgang", async () => {
+    load
+      .mockRejectedValueOnce(Error("private"))
+      .mockRejectedValueOnce({ statusCode: 403 })
+      .mockResolvedValueOnce(pages([make(3)]));
+    await render();
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("ukendt");
+    await click("Prøv igen");
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("ikke adgang");
+    await click("Prøv igen");
+    expect(host.querySelector("li a")?.textContent).toBe("Job 3");
+    expect(host.querySelector('[role="alert"]')).toBeNull();
   });
   it("skjuler gamle data ved fejlet opdatering og viser dem ikke efter kontoskift", async () => {
     load
@@ -345,6 +453,9 @@ describe("Dashboard for projektlederen", () => {
     load.mockResolvedValue(pages([make(1, "approved"), make(2, "returned")]));
     await returnToDashboard();
     expect(host.textContent).toContain("nu status “Returneret”");
+    expect(
+      host.querySelector('[role="status"][aria-live="polite"][aria-atomic="true"]')?.textContent,
+    ).toContain("vises ikke med det valgte filter");
     expect(host.textContent).toContain("Ingen job matcher");
     expect(document.activeElement?.id).toBe("jobs-title");
   });
@@ -402,6 +513,12 @@ describe("Dashboard for projektlederen", () => {
     expect(host.querySelector('[role="alert"]')?.textContent).toContain("ændret");
     expect(host.querySelector("li")).toBeNull();
     expect(host.querySelector('[aria-label="Fordeling af job"]')).toBeNull();
+    load
+      .mockResolvedValueOnce({ ...pages(jobs), basisToken: "c".repeat(64) })
+      .mockResolvedValueOnce({ ...pages([jobs[0]]), basisToken: "c".repeat(64) });
+    await click("Prøv igen");
+    expect(host.querySelector("li a")?.textContent).toBe("Job 1");
+    expect(host.querySelector('[role="alert"]')).toBeNull();
   });
 
   it("afviser et gentaget job fra en tidligere side", async () => {

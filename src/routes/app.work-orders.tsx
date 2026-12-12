@@ -24,7 +24,7 @@ function WorkOrdersPage() {
   const { view } = Route.useSearch();
   const { currentOrg, currentProject, user } = useAuth();
   const selected = user && currentOrg ? readDashboardProject(user.id, currentOrg.id) : null;
-  const photoProject = selected
+  const mapProject = selected
     ? currentOrg?.projects.find((project) => project.id === selected)
     : currentProject;
   const navigate = Route.useNavigate();
@@ -44,31 +44,10 @@ function WorkOrdersPage() {
           {view === "customers"
             ? "Saml kunden, kontaktpersonerne og grundlaget for jeres sager."
             : view === "map"
-              ? "Find job på kortet, eller åbn en sags fotoatlas for at gennemgå billeder og kamerapositioner."
+              ? "Find job på tværs af sager. Vælg en sag for at se projektkortet eller gennemgå billeder i fotoatlasset."
               : "Planlæg og følg op på tværs af dine projekter."}
         </p>
         <nav aria-label="Arbejdsområder" className="mt-3 flex flex-wrap gap-2 text-sm">
-          {view === "map" && (
-            <>
-              {photoProject && (
-                <Link
-                  className="inline-flex min-h-11 max-w-full items-center rounded-xl bg-primary px-4 py-2 font-medium text-primary-foreground [overflow-wrap:anywhere]"
-                  to="/app/projects/$slug"
-                  params={{ slug: photoProject.id }}
-                  search={{ tab: "medier" }}
-                >
-                  Fotoatlas · {photoProject.name}
-                </Link>
-              )}
-              <Link
-                className="inline-flex min-h-11 items-center rounded-xl border px-4"
-                to="/app/projects"
-                search={{ tool: "tab:medier" }}
-              >
-                {photoProject ? "Vælg en anden sag" : "Vælg sag til fotoatlas"}
-              </Link>
-            </>
-          )}
           {view === "customers" && (
             <>
               <Link
@@ -106,6 +85,7 @@ function WorkOrdersPage() {
       ) : (
         <ManagerWorkOrders
           view={view}
+          initialMapProjectId={view === "map" ? mapProject?.id : undefined}
           onViewChange={(nextView) => void navigate({ search: { view: nextView }, replace: true })}
         />
       )}

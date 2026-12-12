@@ -202,11 +202,11 @@ async function flush() {
     await new Promise((resolve) => setTimeout(resolve, 10));
   });
 }
-async function render() {
+async function render(props: React.ComponentProps<typeof ManagerWorkOrders> = {}) {
   await act(async () =>
     root.render(
       <QueryClientProvider client={cache}>
-        <ManagerWorkOrders />
+        <ManagerWorkOrders {...props} />
       </QueryClientProvider>,
     ),
   );
@@ -607,6 +607,39 @@ describe("manager work orders across projects", () => {
     await click("Eksportér udvalg (CSV)");
     expect(m.download).not.toHaveBeenCalled();
     expect(host.textContent).toContain("Hele udvalget kunne ikke eksporteres");
+  });
+
+  it("viser samme sag i jobkort, projektkort og fotoatlas og skifter først ved anvendt filter", async () => {
+    await render({ view: "map", initialMapProjectId: id(3) });
+    expect(m.load.mock.calls[0][0].data.filters.projectId).toBe(id(3));
+    const links = () =>
+      Array.from(host.querySelectorAll('nav[aria-label="Kort og fotos i en sag"] a'));
+    const targets = () =>
+      links().map((a) => [
+        JSON.parse(a.getAttribute("data-params") || "null")?.slug,
+        JSON.parse(a.getAttribute("data-search")!),
+      ]);
+    expect(targets()).toEqual([
+      [id(3), { tab: "livekort" }],
+      [id(3), { tab: "medier" }],
+    ]);
+    await change("Projekt", id(4));
+    expect(targets()[0][0]).toBe(id(3));
+    m.load.mockResolvedValue(page([]));
+    await submit();
+    expect(targets()).toEqual([
+      [id(4), { tab: "livekort" }],
+      [id(4), { tab: "medier" }],
+    ]);
+    await act(async () => root.render(<div />));
+    await render({ view: "map", initialMapProjectId: id(3) });
+    expect(field("Projekt").value).toBe(id(4));
+    expect(targets()[0][0]).toBe(id(4));
+    await click("Nulstil filtre");
+    expect(targets()).toEqual([
+      [undefined, { tool: "tab:livekort" }],
+      [undefined, { tool: "tab:medier" }],
+    ]);
   });
 
   it("opens the calendar of the applied project even when it has no matching jobs", async () => {

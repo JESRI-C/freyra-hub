@@ -38,6 +38,8 @@ type SidebarItem = {
 };
 type SidebarGroup = { label: string; items: SidebarItem[] };
 
+const isNatureProjects = (item: SidebarItem) => item.to === "/app/projects";
+
 const GROUPS: SidebarGroup[] = [
   {
     label: "Arbejdsdag",
@@ -59,12 +61,13 @@ const GROUPS: SidebarGroup[] = [
     items: [
       { to: "/opgaver", label: "Mine opgaver", icon: BookCheck },
       { to: "/app/program", label: "Funktionsoversigt", icon: Search },
+      ...projectManagementLinks.filter(isNatureProjects),
     ],
   },
   {
     label: "Projektstyring",
     items: [
-      ...projectManagementLinks,
+      ...projectManagementLinks.filter((item) => !isNatureProjects(item)),
       {
         to: "/app/program",
         label: "Skyhost-jobområder",
@@ -135,7 +138,7 @@ function SidebarBody({ onNavigate }: { onNavigate?: () => void }) {
       <Link
         to={field ? "/opgaver" : "/app/overview"}
         onClick={onNavigate}
-        className="mx-5 my-4 self-start"
+        className="mx-5 my-3 self-start"
       >
         <img src={logoMark} alt="GoFreyra" className="h-11 w-36 object-contain object-left" />
       </Link>
@@ -167,10 +170,7 @@ function SidebarBody({ onNavigate }: { onNavigate?: () => void }) {
             });
           if (group === GROUPS[0] || group === GROUPS[1])
             return (
-              <div
-                key={group.label}
-                className="mb-2 space-y-0.5 border-b border-sidebar-border pb-2"
-              >
+              <div key={group.label} className="mb-1 border-b border-sidebar-border pb-1">
                 {links}
               </div>
             );

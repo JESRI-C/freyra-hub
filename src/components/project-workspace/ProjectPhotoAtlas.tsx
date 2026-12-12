@@ -1,5 +1,10 @@
-import { atlasSelection, type AtlasViewState } from "@/lib/atlas-navigation";
-import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  atlasSelection,
+  hasCameraPosition,
+  type AtlasViewState,
+  type AtlasImageView,
+} from "@/lib/atlas-navigation";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
@@ -46,6 +51,7 @@ const button =
 const field =
   "mt-1 min-h-11 w-full min-w-0 rounded-lg border bg-background px-3 py-2 text-base sm:text-sm";
 type Props = {
+  actorId?: string;
   initialView?: AtlasViewState;
   onRemember?: (view: AtlasViewState) => void;
   scope: ProjectScope;
@@ -56,7 +62,27 @@ type Props = {
   media: ProjectMediaItem[];
   mediaAvailable?: boolean;
 };
-export function ProjectPhotoAtlas({
+export function ProjectPhotoAtlas(props: Props) {
+  const { projectId, organizationId } = props.scope;
+  const view = props.initialView;
+  // The route also keys its memory by signed-in user. A second project may reuse the same photo IDs.
+  return (
+    <ScopedPhotoAtlas
+      {...props}
+      key={JSON.stringify([props.actorId, organizationId, projectId])}
+      initialView={
+        view?.organizationId === organizationId &&
+        view.projectId === projectId &&
+        view.actorId === props.actorId
+          ? view
+          : undefined
+      }
+    />
+  );
+}
+
+function ScopedPhotoAtlas({
+  actorId,
   initialView,
   onRemember,
   scope,
@@ -72,7 +98,14 @@ export function ProjectPhotoAtlas({
   const [requested, setSelected] = useState(initialView?.source ?? "");
   const [lastId, setLastId] = useState(initialView?.lastId ?? null);
   const [focusId, setFocusId] = useState<string | null>(null);
-  const [missingLimit, setMissingLimit] = useState(24);
+  const [missingLimit, setMissingLimit] = useState(initialView?.missingLimit ?? 24);
+  const [missingOpen, setMissingOpen] = useState(initialView?.missingOpen ?? false);
+  const [mapOpen, setMapOpen] = useState(initialView?.mapOpen ?? false);
+  const [mapView, setMapView] = useState(initialView?.mapView ?? null);
+  const [imageView, setImageView] = useState(initialView?.imageView ?? null);
+  const mapPanel = useRef<HTMLDivElement>(null);
+  const origin = useRef<"list" | "map" | "missing">("list");
+  const missingButton = useRef<HTMLButtonElement>(null);
   const lastButton = useRef<HTMLButtonElement>(null);
   const summary = useRef<HTMLDivElement>(null);
   const [file, setFile] = useState<File | null>(null);
@@ -88,20 +121,27 @@ export function ProjectPhotoAtlas({
   const [activeId, setActiveId] = useState<string | null>(null);
   const [limit, setLimit] = useState(initialView?.limit ?? 24);
   const [report, setReport] = useState<ReportRevision | null>(null);
-  const key = ["photo-atlas-sources", scope.organizationId, scope.projectId];
+  const key = ["photo-atlas-sources", scope.organizationId, scope.projectId, actorId];
   const sources = useQuery({ queryKey: key, queryFn: () => listPhotoAtlasSources(scope) });
   // Wait for the scoped source list before querying a remembered atlas.
   const selected = sources.data?.some((source) => source.id === requested) ? requested : "";
-  function resetFilters() {
+  const resetSelection = useCallback(() => {
+    setLastId(null);
+    setFocusId(null);
+    setImageView(null);
+    setMapView(null);
+    setMapOpen(false);
+    setMissingOpen(false);
+    setLimit(24);
+    setMissingLimit(24);
+  }, []);
+  const resetFilters = useCallback(() => {
+    resetSelection();
     setSearch("");
     setWatercourse("");
     setDate("");
     setSection("");
-    setLastId(null);
-    setFocusId(null);
-    setLimit(24);
-    setMissingLimit(24);
-  }
+  }, [resetSelection]);
   useEffect(() => {
     if (!sources.isSuccess || sources.isFetching || selected) return;
     if (requested) {
@@ -111,18 +151,60 @@ export function ProjectPhotoAtlas({
       setMessage("Det tidligere fotoatlas er ikke længere i listen. Udvalget er nulstillet.");
     }
     setSelected(sources.data[0]?.id ?? "");
-  }, [sources.isSuccess, sources.isFetching, sources.data, requested, selected]);
+  }, [sources.isSuccess, sources.isFetching, sources.data, requested, selected, resetFilters]);
   useEffect(() => {
-    if (selected)
-      onRemember?.({ source: selected, search, watercourse, date, section, lastId, limit });
-  }, [selected, search, watercourse, date, section, lastId, limit, onRemember]);
+    if (selected || (sources.isSuccess && !sources.data.length && !requested))
+      onRemember?.({
+        actorId,
+        projectId: scope.projectId,
+        organizationId: scope.organizationId,
+        source: selected,
+        search,
+        watercourse,
+        date,
+        section,
+        lastId,
+        limit,
+        missingLimit,
+        missingOpen,
+        imageView,
+        mapView,
+        mapOpen,
+      });
+  }, [
+    actorId,
+    scope.projectId,
+    scope.organizationId,
+    selected,
+    requested,
+    sources.isSuccess,
+    sources.data,
+    search,
+    watercourse,
+    date,
+    section,
+    lastId,
+    limit,
+    missingLimit,
+    missingOpen,
+    imageView,
+    mapView,
+    mapOpen,
+    onRemember,
+  ]);
   const atlas = useQuery({
-    queryKey: ["photo-atlas", scope.organizationId, scope.projectId, selected],
+    queryKey: ["photo-atlas", scope.organizationId, scope.projectId, selected, actorId],
     queryFn: () => loadPhotoAtlas(scope, selected),
     enabled: !!selected,
     staleTime: 60000,
   });
-  const reviewKey = ["photo-atlas-reviews", scope.organizationId, scope.projectId, selected];
+  const reviewKey = [
+    "photo-atlas-reviews",
+    scope.organizationId,
+    scope.projectId,
+    selected,
+    actorId,
+  ];
   const records = useQuery({
     queryKey: reviewKey,
     queryFn: () => listPhotoAtlasReviews(scope, selected),
@@ -152,11 +234,23 @@ export function ProjectPhotoAtlas({
     [photos, reviews, search, watercourse, date, section],
   );
   const cursor = useMemo(() => atlasSelection(filtered, lastId), [filtered, lastId]);
-  function openPhoto(id: string) {
+  const selectPhoto = useCallback((id: string) => {
     setLastId(id);
     setActiveId(id);
+  }, []);
+  const openMapPhoto = useCallback(
+    (id: string) => {
+      origin.current = "map";
+      selectPhoto(id);
+    },
+    [selectPhoto],
+  );
+  function openPhoto(id: string, from: "list" | "missing" = "list") {
+    origin.current = from;
+    selectPhoto(id);
   }
-  function returnToPhoto() {
+  function returnToPhoto(view: AtlasImageView) {
+    setImageView(view);
     setActiveId(null);
     setLimit((size) => Math.max(size, cursor.visibleLimit));
     setFocusId(lastId);
@@ -164,30 +258,34 @@ export function ProjectPhotoAtlas({
   useEffect(() => {
     if (!focusId || activeId) return;
     const frame = requestAnimationFrame(() => {
-      const target = lastButton.current ?? summary.current;
+      const source =
+        origin.current === "map" && filtered.some((p) => p.id === focusId && hasCameraPosition(p))
+          ? mapPanel.current
+          : origin.current === "missing"
+            ? missingButton.current
+            : null;
+      const target = source ?? lastButton.current ?? summary.current;
       target?.focus({ preventScroll: true });
       target?.scrollIntoView?.({ block: "nearest" });
       setFocusId(null);
     });
     return () => cancelAnimationFrame(frame);
-  }, [focusId, activeId, limit]);
+  }, [focusId, activeId, limit, filtered]);
   const points = useMemo<DroneUploadMapPoint[]>(
     () =>
-      filtered
-        .filter((p) => p.lat != null && p.lon != null)
-        .map((p) => ({
-          uploadId: p.id,
-          projectId: scope.projectId,
-          fileName: `${p.id} · ${p.filename}`,
-          coordinates: { lat: p.lat!, lng: p.lon! },
-          capturedAt: p.time ?? p.date ?? "",
-          capturedAtLabel: photoDateLabel(p),
-          cameraLabel: p.camera || undefined,
-          directionDeg: p.yaw ?? undefined,
-          uploadStatus: "imported_reference",
-          positionTrust: "raw_unvalidated",
-          positionNotice: "Importeret kamera-GPS; motivposition og tilknytning skal kontrolleres.",
-        })),
+      filtered.filter(hasCameraPosition).map((p) => ({
+        uploadId: p.id,
+        projectId: scope.projectId,
+        fileName: `${p.id} · ${p.filename}`,
+        coordinates: { lat: p.lat, lng: p.lon },
+        capturedAt: p.time ?? p.date ?? "",
+        capturedAtLabel: photoDateLabel(p),
+        cameraLabel: p.camera || undefined,
+        directionDeg: p.yaw ?? undefined,
+        uploadStatus: "imported_reference",
+        positionTrust: "raw_unvalidated",
+        positionNotice: "Importeret kamera-GPS; motivposition og tilknytning skal kontrolleres.",
+      })),
     [filtered, scope.projectId],
   );
   const active = photos.find((p) => p.id === activeId);
@@ -441,8 +539,7 @@ export function ProjectPhotoAtlas({
                       className={field}
                       value={search}
                       onChange={(e) => {
-                        setLimit(24);
-                        setMissingLimit(24);
+                        resetSelection();
                         setSearch(e.target.value);
                       }}
                       placeholder="Foto-ID, filnavn, beskrivelse eller artsbud"
@@ -454,8 +551,7 @@ export function ProjectPhotoAtlas({
                       className={field}
                       value={watercourse}
                       onChange={(e) => {
-                        setLimit(24);
-                        setMissingLimit(24);
+                        resetSelection();
                         setWatercourse(e.target.value);
                       }}
                     >
@@ -473,8 +569,7 @@ export function ProjectPhotoAtlas({
                       className={field}
                       value={date}
                       onChange={(e) => {
-                        setLimit(24);
-                        setMissingLimit(24);
+                        resetSelection();
                         setDate(e.target.value);
                       }}
                     >
@@ -494,8 +589,7 @@ export function ProjectPhotoAtlas({
                       className={field}
                       value={section}
                       onChange={(e) => {
-                        setLimit(24);
-                        setMissingLimit(24);
+                        resetSelection();
                         setSection(e.target.value);
                       }}
                     >
@@ -530,7 +624,11 @@ export function ProjectPhotoAtlas({
                   </button>
                 </div>
                 {cursor.missing.length > 0 && (
-                  <details className="rounded-lg border p-3">
+                  <details
+                    open={missingOpen}
+                    onToggle={(e) => setMissingOpen(e.currentTarget.open)}
+                    className="rounded-lg border p-3"
+                  >
                     <summary className="min-h-11 cursor-pointer py-2 font-medium">
                       Uden kameraposition ({cursor.missing.length})
                     </summary>
@@ -541,7 +639,9 @@ export function ProjectPhotoAtlas({
                           <button
                             type="button"
                             className={button}
-                            onClick={() => openPhoto(photo.id)}
+                            ref={photo.id === lastId ? missingButton : undefined}
+                            aria-current={photo.id === lastId ? "true" : undefined}
+                            onClick={() => openPhoto(photo.id, "missing")}
                           >
                             {photo.id} · {photoDateLabel(photo)}
                           </button>
@@ -559,35 +659,49 @@ export function ProjectPhotoAtlas({
                     )}
                   </details>
                 )}
-                <details className="rounded-lg border p-3">
+                <details
+                  open={mapOpen}
+                  onToggle={(e) => setMapOpen(e.currentTarget.open)}
+                  className="rounded-lg border p-3"
+                >
                   <summary className="cursor-pointer font-medium">
                     Kort over kamerapositioner
                   </summary>
-                  {points.length ? (
-                    <>
-                      <p className="my-2 text-sm text-muted-foreground">
-                        {points.length} registrerede kamerapositioner. Klik et punkt for at åbne
-                        fotoet. Kortbaggrunden er en ekstern mosaik med egen, eventuelt ukendt
-                        optagedato; punkterne er ikke målfaste fotodækningsflader.
-                      </p>
-                      <MapEditorMap
-                        projectId={scope.projectId}
-                        projectName={projectName}
-                        lat={points[0].coordinates.lat}
-                        lng={points[0].coordinates.lng}
-                        droneUploadPoints={points}
-                        showSensors={false}
-                        showParagraph3={false}
-                        showWatercourses={false}
-                        showDroneUploads
-                        fitDroneUploads
-                        onDronePhotoClick={openPhoto}
-                        height={420}
-                      />
-                    </>
-                  ) : (
-                    <p>Kamerapositioner mangler. Der tegnes ikke opfundne punkter.</p>
-                  )}
+                  {mapOpen &&
+                    (points.length ? (
+                      <div
+                        ref={mapPanel}
+                        role="group"
+                        aria-label="Kort over kamerapositioner"
+                        tabIndex={-1}
+                        className="focus-visible:outline-2 focus-visible:outline-primary"
+                      >
+                        <p className="my-2 text-sm text-muted-foreground">
+                          {points.length} registrerede kamerapositioner. Klik et punkt for at åbne
+                          fotoet. Kortbaggrunden er en ekstern mosaik med egen, eventuelt ukendt
+                          optagedato; punkterne er ikke målfaste fotodækningsflader.
+                        </p>
+                        <MapEditorMap
+                          projectId={scope.projectId}
+                          projectName={projectName}
+                          lat={mapView?.lat ?? points[0].coordinates.lat}
+                          lng={mapView?.lng ?? points[0].coordinates.lng}
+                          initialZoom={mapView?.zoom}
+                          onViewportChange={setMapView}
+                          droneUploadPoints={points}
+                          showSensors={false}
+                          showParagraph3={false}
+                          showWatercourses={false}
+                          showDroneUploads
+                          fitDroneUploads={!mapView}
+                          onDronePhotoClick={openMapPhoto}
+                          selectedDronePhotoId={lastId}
+                          height={420}
+                        />
+                      </div>
+                    ) : (
+                      <p>Kamerapositioner mangler. Der tegnes ikke opfundne punkter.</p>
+                    ))}
                 </details>
                 <div className="flex flex-wrap gap-2">
                   <button
@@ -783,15 +897,16 @@ export function ProjectPhotoAtlas({
           version={activeReview?.entry.version ?? 0}
           savedAt={activeReview?.entry.created_at}
           onClose={returnToPhoto}
-          onNavigate={openPhoto}
-          onSave={async (review) => {
+          initialView={imageView?.id === active.id ? imageView : null}
+          onNavigate={selectPhoto}
+          onSave={async (review, view) => {
             if (!mediaAvailable)
               throw new Error(
                 "Sagens mediegrundlag skal kontrolleres før gennemgangen kan gemmes.",
               );
             await savePhotoAtlasReview(scope, selected, active.id, review, activeReview?.entry);
             await cache.invalidateQueries({ queryKey: reviewKey });
-            returnToPhoto();
+            returnToPhoto(view);
             setMessage("Fotogennemgangen er gemt som en ny version i projektets revisionsspor.");
           }}
         />
@@ -830,6 +945,7 @@ function AtlasPhotoDialog({
   canEdit,
   version,
   savedAt,
+  initialView,
   onClose,
   onSave,
   onNavigate,
@@ -843,12 +959,22 @@ function AtlasPhotoDialog({
   canEdit: boolean;
   version: number;
   savedAt?: string;
-  onClose: () => void;
+  initialView: AtlasImageView | null;
+  onClose: (view: AtlasImageView) => void;
   onNavigate: (id: string) => void;
-  onSave: (review: AtlasReview) => Promise<void>;
+  onSave: (review: AtlasReview, view: AtlasImageView) => Promise<void>;
 }) {
   const [draft, setDraft] = useState(initial);
-  const [zoom, setZoom] = useState(1);
+  const [zoom, setZoom] = useState(initialView?.zoom ?? 1);
+  const imageScroll = useRef<HTMLDivElement>(null);
+  function currentView(): AtlasImageView {
+    return {
+      id: photo.id,
+      zoom,
+      top: imageScroll.current?.scrollTop ?? 0,
+      left: imageScroll.current?.scrollLeft ?? 0,
+    };
+  }
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const comparisonPhoto = photos.find((p) => p.id === draft.comparisonPhotoId);
@@ -861,7 +987,7 @@ function AtlasPhotoDialog({
     <Dialog
       open
       onOpenChange={(open) => {
-        if (!open) onClose();
+        if (!open) onClose(currentView());
       }}
     >
       <DialogContent className="max-h-[95dvh] max-w-[95vw] overflow-y-auto sm:max-w-[1400px]">
@@ -929,10 +1055,15 @@ function AtlasPhotoDialog({
         </div>
         <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_420px]">
           <div className="min-w-0 space-y-3">
-            <div className="max-h-[65vh] overflow-auto rounded-lg bg-black/90">
+            <div ref={imageScroll} className="max-h-[65vh] overflow-auto rounded-lg bg-black/90">
               {photo.image ? (
                 <img
                   src={photo.image}
+                  onLoad={() => {
+                    if (!initialView || !imageScroll.current) return;
+                    imageScroll.current.scrollLeft = initialView.left;
+                    imageScroll.current.scrollTop = initialView.top;
+                  }}
                   alt={draft.observation || photo.filename}
                   style={{ width: `${zoom * 100}%`, maxWidth: "none" }}
                 />
@@ -1031,7 +1162,7 @@ function AtlasPhotoDialog({
               setBusy(true);
               void (async () => {
                 try {
-                  await onSave(AtlasReviewSchema.parse(draft));
+                  await onSave(AtlasReviewSchema.parse(draft), currentView());
                 } catch (err) {
                   setError(photoAtlasError(err));
                 } finally {

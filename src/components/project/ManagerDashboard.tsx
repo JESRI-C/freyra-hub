@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
@@ -153,10 +153,12 @@ const JobRow = memo(function JobRow({
   job,
   today,
   index,
+  repeatedTitle,
 }: {
   job: ManagerWorkOrder;
   today: string;
   index: number;
+  repeatedTitle: boolean;
 }) {
   const { slug, search, label } = dashboardDestination(job);
   const status = job.task_status ?? "untracked";
@@ -171,6 +173,9 @@ const JobRow = memo(function JobRow({
           ? "bg-sky-100 text-sky-900"
           : "bg-muted";
   const place = job.site_name || job.location_note;
+  const accessibleName = repeatedTitle
+    ? [job.title, job.project_name, place, "række " + (index + 1)].filter(Boolean).join(" · ")
+    : job.title;
   return (
     <li
       data-index={index}
@@ -179,6 +184,7 @@ const JobRow = memo(function JobRow({
       <div className="min-w-0">
         <Link
           id={"dashboard-job-" + job.action_id}
+          aria-label={repeatedTitle ? accessibleName : undefined}
           to="/app/projects/$slug"
           params={{ slug }}
           search={search}
@@ -223,7 +229,7 @@ const JobRow = memo(function JobRow({
         to="/app/projects/$slug"
         params={{ slug }}
         search={search}
-        aria-label={label + " · " + job.title}
+        aria-label={label + " · " + accessibleName}
         title={label}
         className={
           "col-start-2 row-start-1 grid size-11 place-items-center justify-self-end rounded-lg text-primary hover:bg-secondary xl:col-auto xl:row-auto" +
@@ -236,12 +242,29 @@ const JobRow = memo(function JobRow({
   );
 });
 
+// The app shell can scroll inside body even while window.scrollY stays at zero.
+function dashboardScroller(element: HTMLElement | null): HTMLElement | null {
+  for (
+    let parent = element?.parentElement;
+    parent && parent !== document.documentElement;
+    parent = parent.parentElement
+  ) {
+    if (
+      parent.scrollHeight > parent.clientHeight &&
+      /^(auto|scroll|overlay)$/.test(getComputedStyle(parent).overflowY)
+    )
+      return parent;
+  }
+  return null;
+}
+
 export function ManagerDashboard(scope: Scope) {
   return <Dashboard key={scope.actorId + ":" + scope.organizationId} {...scope} />;
 }
 
 function Dashboard({ actorId, organizationId }: Scope) {
   const root = useRef<HTMLElement>(null);
+  const expansion = useRef<{ button: HTMLButtonElement; index: number } | null>(null);
   const [saved] = useState(() => readDashboardReturn(actorId, organizationId));
   const [returning, setReturning] = useState(saved);
   const [notice, setNotice] = useState("");
@@ -293,6 +316,26 @@ function Dashboard({ actorId, organizationId }: Scope) {
   const safePage = failed || paused || changed ? undefined : page;
   // The server ranks the entire selection before paginating. Never reorder a page locally.
   const visible = items.slice(0, limit);
+  const titles = new Set<string>();
+  const repeated = new Set<string>();
+  const titleKey = (job: ManagerWorkOrder) =>
+    job.title.trim().replace(/\s+/g, " ").toLocaleLowerCase("da");
+  for (const job of visible) {
+    const key = titleKey(job);
+    if (titles.has(key)) repeated.add(key);
+    titles.add(key);
+  }
+  useLayoutEffect(() => {
+    const pending = expansion.current;
+    if (!pending) return;
+    if (safePage && visible.length <= pending.index && count > pending.index) return;
+    expansion.current = null;
+    // At the end of the list the activating button disappears in the same commit.
+    const removed = !pending.button.isConnected && document.activeElement === document.body;
+    if (safePage && (removed || document.activeElement === pending.button)) {
+      root.current?.querySelector<HTMLElement>('li[data-index="' + pending.index + '"] a')?.focus();
+    }
+  }, [safePage, visible.length, count]);
   const hasFilters = !!(
     search ||
     term ||
@@ -315,7 +358,7 @@ function Dashboard({ actorId, organizationId }: Scope) {
         order,
         term,
         limit,
-        scroll: Math.max(0, window.scrollY),
+        scroll: Math.max(0, dashboardScroller(root.current)?.scrollTop ?? window.scrollY),
         anchor: target
           ? {
               id: target.id,
@@ -359,7 +402,8 @@ function Dashboard({ actorId, organizationId }: Scope) {
     if (!returning) return;
     if (selectedIndex >= limit) {
       setLimit(selectedIndex + 1);
-      setNotice("Jobbet har skiftet plads i udvalget.");
+      if (anchor && selectedIndex !== anchor.index)
+        setNotice("Jobbet har skiftet plads i udvalget.");
       return;
     }
     const { scroll } = returning;
@@ -383,11 +427,17 @@ function Dashboard({ actorId, organizationId }: Scope) {
       const focusTarget = anchor
         ? (target ?? nearest ?? document.getElementById("jobs-title"))
         : null;
+      const scroller = dashboardScroller(root.current);
       if (focusTarget && anchor) {
         focusTarget.focus({ preventScroll: true });
         const rect = focusTarget.getBoundingClientRect();
         const top = Math.max(64, Math.min(anchor.top, window.innerHeight - rect.height - 16));
-        if (rect.height && Math.abs(top - rect.top) > 1) window.scrollBy(0, rect.top - top);
+        if (rect.height && Math.abs(top - rect.top) > 1) {
+          if (scroller) scroller.scrollTop += rect.top - top;
+          else window.scrollBy(0, rect.top - top);
+        }
+      } else if (scroller) {
+        scroller.scrollTop = scroll;
       } else if (scroll !== window.scrollY) {
         window.scrollTo(0, scroll);
       }
@@ -411,6 +461,7 @@ function Dashboard({ actorId, organizationId }: Scope) {
   ]);
 
   function changeFilters(next: Partial<ManagerWorkOrderFilters>) {
+    expansion.current = null;
     setReturning(null);
     setNotice("");
     setFilters({ ...filters, ...next });
@@ -592,34 +643,41 @@ function Dashboard({ actorId, organizationId }: Scope) {
           )}
         </form>
         <p className="text-sm text-muted-foreground [overflow-wrap:anywhere]">
-          {search && (
-            <strong className="font-medium text-foreground">Resultater for “{search}”. </strong>
-          )}
           Sag, medarbejder og søgning gælder hele oversigten. Status filtrerer kun listen.
         </p>
       </div>
-      {!filtersOpen && activeFilters > 0 && safePage && (
-        <div className="flex flex-wrap items-center gap-x-3 rounded-lg bg-secondary px-3 text-sm sm:hidden">
+      {activeFilters > 0 && safePage && (
+        <div
+          role="group"
+          aria-label="Valgte filtre"
+          className="flex flex-wrap items-center gap-x-3 rounded-lg bg-secondary px-3 py-2 text-sm"
+        >
           <p className="min-w-0 flex-1 [overflow-wrap:anywhere]">
             {[
               projectId &&
-                (safePage.projects.find((p) => p.id === projectId && p.name !== p.id)?.name ||
-                  "Valgt sag"),
+                "Sag · " +
+                  (safePage.projects
+                    .find((p) => p.id === projectId && p.name !== p.id)
+                    ?.name.trim() || "Navn mangler"),
               assigneeId &&
-                (safePage.assignees.find((a) => a.id === assigneeId && a.name !== a.id)?.name ||
-                  "Valgt medarbejder"),
-              search && "“" + search + "”",
+                "Medarbejder · " +
+                  (safePage.assignees
+                    .find((a) => a.id === assigneeId && a.name !== a.id)
+                    ?.name.trim() || "Navn mangler"),
+              search && "Resultater for “" + search + "”",
             ]
               .filter(Boolean)
               .join(" · ")}
           </p>
-          <button
-            type="button"
-            className={"min-h-11 font-medium text-primary underline" + focus}
-            onClick={reset}
-          >
-            Ryd filtre
-          </button>
+          {!filtersOpen && (
+            <button
+              type="button"
+              className={"min-h-11 font-medium text-primary underline sm:hidden" + focus}
+              onClick={reset}
+            >
+              Ryd filtre
+            </button>
+          )}
         </div>
       )}
       {safePage && (
@@ -696,11 +754,19 @@ function Dashboard({ actorId, organizationId }: Scope) {
               </select>
             </div>
           </div>
-          {notice && safePage && (
-            <p role="status" className="border-b bg-secondary px-5 py-3 text-sm text-foreground">
-              {notice}
-            </p>
-          )}
+          <p
+            id="dashboard-notice"
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            className={
+              notice && safePage
+                ? "border-b bg-secondary px-5 py-3 text-sm text-foreground"
+                : "sr-only"
+            }
+          >
+            {safePage ? notice : ""}
+          </p>
           {failed || paused || changed ? (
             <div role="alert" className="space-y-2 p-5 text-sm">
               <p>
@@ -748,7 +814,13 @@ function Dashboard({ actorId, organizationId }: Scope) {
               </div>
               <ul className="divide-y">
                 {visible.map((job, index) => (
-                  <JobRow key={job.action_id} job={job} today={today} index={index} />
+                  <JobRow
+                    key={job.action_id}
+                    job={job}
+                    today={today}
+                    index={index}
+                    repeatedTitle={repeated.has(titleKey(job))}
+                  />
                 ))}
               </ul>
               <div className="flex flex-wrap items-center justify-between gap-2 border-t px-5 py-3 text-xs text-muted-foreground">
@@ -760,9 +832,18 @@ function Dashboard({ actorId, organizationId }: Scope) {
                   <button
                     id="dashboard-more"
                     type="button"
-                    className={control + " text-primary"}
-                    disabled={busy}
-                    onClick={() => setLimit(limit + 8)}
+                    className={control + " text-primary aria-disabled:opacity-70"}
+                    aria-disabled={busy}
+                    onBlur={() => {
+                      expansion.current = null;
+                    }}
+                    onClick={(event) => {
+                      if (busy) return;
+                      const button = event.currentTarget;
+                      if (event.detail === 0 && document.activeElement === button)
+                        expansion.current = { button, index: visible.length };
+                      setLimit(limit + 8);
+                    }}
                   >
                     Vis flere job
                   </button>
