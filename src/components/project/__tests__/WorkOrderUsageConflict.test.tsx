@@ -129,6 +129,7 @@ for (const kind of ["time", "material"] as const) {
 
     await renderPanel();
     await tick();
+    await tick();
     const edit = [...host.querySelectorAll("button")].find(
       (node) => node.textContent === (kind === "time" ? "Ret registreret tid" : "Ret mængde"),
     );
@@ -146,6 +147,8 @@ for (const kind of ["time", "material"] as const) {
     cache.clear();
     root = createRoot(host);
     await renderPanel();
+    await tick();
+    await tick();
     expect(host.querySelector("form")).not.toBeNull();
     expect(host.textContent).toContain("Registreringen er gemt på denne enhed");
     if (kind === "time") expect(host.textContent).toContain("Efter pause · 75 min.");
@@ -187,6 +190,7 @@ for (const kind of ["time", "material"] as const) {
           </QueryClientProvider>,
         ),
       );
+      await tick();
       await tick();
       const edit = [...host.querySelectorAll("button")].find(
         (node) => node.textContent === (kind === "time" ? "Ret registreret tid" : "Ret mængde"),
