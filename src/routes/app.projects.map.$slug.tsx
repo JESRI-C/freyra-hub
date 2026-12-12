@@ -1,3 +1,4 @@
+import { ReachMap } from "@/components/maps/ReachMap";
 import { createFileRoute, notFound, Link } from "@tanstack/react-router";
 import { useSuspenseQuery, useQuery } from "@tanstack/react-query";
 import { useState, useMemo } from "react";
@@ -234,34 +235,39 @@ function GeoMapPage() {
       <div className="grid lg:grid-cols-[1fr_320px] gap-5 items-start">
         {/* Left: Map */}
         <div className="space-y-4">
-          <div className="rounded-2xl overflow-hidden border shadow-sm">
-            <LiveProjectMap
-              geometry={geometry}
-              projectName={project.name}
-              projectId={projectId}
-              height={540}
-              droneUploadPoints={droneUploadOverview?.points ?? []}
-              sensors={mapDevices.points}
-              showDeviceLayer={visibleSlugs.has("sensors")}
-              paragraph3GeoJSON={
-                visibleSlugs.has("protected_nature") ? (natureGeo?.paragraph3 ?? null) : null
-              }
-              watercoursesGeoJSON={
-                visibleSlugs.has("watercourses") ? (natureGeo?.watercourses ?? null) : null
-              }
-              dmiData={
-                envCtx?.liveData?.weather
-                  ? {
-                      temperature: envCtx.liveData.weather.temperature,
-                      windSpeed: envCtx.liveData.weather.windSpeed,
-                      precipitation: envCtx.liveData.weather.precipitation,
-                      observedAt: envCtx.liveData.weather.fetchedAt,
-                      mode: envCtx.liveData.weather.mode,
-                    }
-                  : undefined
-              }
-            />
-          </div>
+          <ReachMap projectId={projectId} organizationId={project.organization_id} slug={slug}>
+            {(reach) => (
+              <div className="rounded-2xl overflow-hidden border shadow-sm">
+                <LiveProjectMap
+                  reach={reach}
+                  geometry={geometry}
+                  projectName={project.name}
+                  projectId={projectId}
+                  height={540}
+                  droneUploadPoints={droneUploadOverview?.points ?? []}
+                  sensors={mapDevices.points}
+                  showDeviceLayer={visibleSlugs.has("sensors")}
+                  paragraph3GeoJSON={
+                    visibleSlugs.has("protected_nature") ? (natureGeo?.paragraph3 ?? null) : null
+                  }
+                  watercoursesGeoJSON={
+                    visibleSlugs.has("watercourses") ? (natureGeo?.watercourses ?? null) : null
+                  }
+                  dmiData={
+                    envCtx?.liveData?.weather
+                      ? {
+                          temperature: envCtx.liveData.weather.temperature,
+                          windSpeed: envCtx.liveData.weather.windSpeed,
+                          precipitation: envCtx.liveData.weather.precipitation,
+                          observedAt: envCtx.liveData.weather.fetchedAt,
+                          mode: envCtx.liveData.weather.mode,
+                        }
+                      : undefined
+                  }
+                />
+              </div>
+            )}
+          </ReachMap>
 
           <PublicNatureCandidatesStatus
             result={natureGeo}

@@ -1,3 +1,4 @@
+import type { ReachOverlay } from "./ReachMap";
 import { useEffect, useRef, useState } from "react";
 import { useMapContainerResize } from "@/hooks/use-map-container-resize";
 import type { GeoJSON as LeafletGeoJSON, Map as LeafletMap, PathOptions } from "leaflet";
@@ -45,6 +46,7 @@ export interface NatureLayerGeoJSON {
 }
 
 export interface LiveProjectMapProps {
+  reach?: ReachOverlay;
   geometry: ProjectGeometry;
   projectName: string;
   projectId: string;
@@ -208,6 +210,7 @@ export function LiveProjectMap({
   copernicusData,
   paragraph3GeoJSON,
   watercoursesGeoJSON,
+  reach,
 }: LiveProjectMapProps) {
   const mapRef = useRef<HTMLDivElement>(null);
   const mapInstance = useRef<LeafletMap | null>(null);
@@ -504,6 +507,38 @@ export function LiveProjectMap({
       if (sensorGroupRef.current === group) sensorGroupRef.current = null;
     };
   }, [showSensors, showDeviceLayer, sensors, mapReady]);
+
+  // Private versioned reaches are independent of public watercourse features.
+  useEffect(() => {
+    const map = mapInstance.current;
+    if (!mapReady || !map || !reach) return;
+    let cancelled = false;
+    let group: import("leaflet").LayerGroup | undefined;
+    void import("leaflet").then((L) => {
+      if (cancelled || mapInstance.current !== map) return;
+      group = L.layerGroup().addTo(map);
+      for (const line of reach.lines) {
+        const selected = reach.selected === line.id;
+        const path = L.polyline(
+          line.points.map(([lng, lat]): [number, number] => [lat, lng]),
+          {
+            color: selected ? "#b45309" : "#075985",
+            weight: selected ? 9 : 6,
+          },
+        ).addTo(group);
+        path.on("click", () => reach.select(line.id));
+      }
+      if (reach.point) {
+        L.circleMarker([reach.point.lat, reach.point.lng], { radius: 7, color: "#7e22ce" })
+          .bindTooltip("Valgt kildefoto")
+          .addTo(group);
+      }
+    });
+    return () => {
+      cancelled = true;
+      if (group && mapInstance.current === map && map.hasLayer(group)) map.removeLayer(group);
+    };
+  }, [mapReady, reach]);
 
   // ─── No geometry fallback ─────────────────────────────────────────────────
   if (!canShowMap) {

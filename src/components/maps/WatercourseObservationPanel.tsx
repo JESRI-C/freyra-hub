@@ -25,6 +25,7 @@ interface Props {
   organizationId: string;
   actorId: string;
   canEdit: boolean;
+  place?: { version: string; segment: string; photo: string };
 }
 
 export function WatercourseObservationPanel(props: Props) {
@@ -74,30 +75,49 @@ function useSelectedPhoto(
   return { photo, error: query.error, reload: query.refetch };
 }
 
-function WatercourseRegistration({ projectId, organizationId, actorId, canEdit }: Props) {
+function WatercourseRegistration({ projectId, organizationId, actorId, canEdit, place }: Props) {
   const client = useQueryClient();
   const [draft, setDraft] = useState<LineString | null>(null);
   const media = useQuery({
     queryKey: ["observation-photos", actorId, projectId],
+    refetchOnMount: place ? false : true,
     queryFn: () => listWatercoursePhotos(projectId),
   });
   const versions = useQuery({
     queryKey: ["watercourse-versions", organizationId, projectId, actorId],
+    refetchOnMount: place ? false : true,
     queryFn: () => getWatercourseVersions(projectId, organizationId),
   });
   const observations = useQuery({
     queryKey: ["watercourse-observations", organizationId, projectId, actorId],
+    refetchOnMount: place ? false : true,
     queryFn: () => listWatercourseObservations(projectId, organizationId),
   });
-  const [beforeId, setBeforeId] = useState(""),
+  const [beforeId, setBeforeId] = useState(place?.photo ?? ""),
     [afterId, setAfterId] = useState(""),
-    [segmentId, setSegmentId] = useState("");
+    [segmentId, setSegmentId] = useState(place?.segment ?? "");
   const [kind, setKind] = useState<ObservationKind>("vegetation"),
     [text, setText] = useState(""),
     [featureKey, setFeatureKey] = useState("");
   const [beforeLight, setBeforeLight] = useState(""),
     [afterLight, setAfterLight] = useState("");
-  const latest = versions.data?.[0];
+  const latest = versions.isError || versions.isFetching ? undefined : versions.data?.[0];
+  const matchesPlace =
+    !place ||
+    (latest?.id === place.version &&
+      latest.project_id === projectId &&
+      latest.organization_id === organizationId &&
+      segmentId === place.segment &&
+      beforeId === place.photo);
+  const visible = observations.data?.filter(
+    (o) =>
+      !place ||
+      (o.project_id === projectId &&
+        o.organization_id === organizationId &&
+        o.centerline_version_id === place.version &&
+        o.segment_id === place.segment &&
+        o.source_ids.includes(place.photo)),
+  );
   const primary = useSelectedPhoto(
     projectId,
     actorId,
@@ -126,11 +146,17 @@ function WatercourseRegistration({ projectId, organizationId, actorId, canEdit }
   const flags =
     before && after
       ? photoPairFlags(photoData(before, beforeLight), photoData(after, afterLight))
-      : ["comparison_not_selected"];
+      : ["comparison_not_selected", ...(before && !before.coordinates ? ["missing_gps"] : [])];
   const add = useMutation({
     mutationFn: () => {
       if (
         !canEdit ||
+        !matchesPlace ||
+        media.isError ||
+        media.isFetching ||
+        !media.data?.some((m) => m.id === beforeId) ||
+        before?.id !== beforeId ||
+        (afterId && (!media.data.some((m) => m.id === afterId) || after?.id !== afterId)) ||
         !latest ||
         !latest.segments.some((s) => s.id === segmentId) ||
         !before ||
@@ -187,6 +213,7 @@ function WatercourseRegistration({ projectId, organizationId, actorId, canEdit }
       {label}
       <select
         className="block border rounded p-2 w-full"
+        disabled={!!place && onChange === setBeforeId}
         value={value}
         onChange={(e) => onChange(e.target.value)}
       >
@@ -205,7 +232,9 @@ function WatercourseRegistration({ projectId, organizationId, actorId, canEdit }
   );
   return (
     <div className="mt-4 space-y-4">
-      {canEdit ? (
+      {place ? (
+        <p>Registrering på kortet. Faglig godkendelse sker i undersøgelsen.</p>
+      ) : canEdit ? (
         <WatercoursePanel
           projectId={projectId}
           organizationId={organizationId}
@@ -318,6 +347,7 @@ function WatercourseRegistration({ projectId, organizationId, actorId, canEdit }
                 Delstrækning
                 <select
                   className="block border rounded p-2 w-full"
+                  disabled={!!place}
                   value={segmentId}
                   onChange={(e) => setSegmentId(e.target.value)}
                 >
@@ -364,7 +394,9 @@ function WatercourseRegistration({ projectId, organizationId, actorId, canEdit }
               />
             </label>
             <button
-              disabled={add.isPending || !latest || !before || Boolean(afterId && !after)}
+              disabled={
+                add.isPending || !matchesPlace || !latest || !before || Boolean(afterId && !after)
+              }
               className="rounded bg-primary text-primary-foreground px-3 py-2 text-sm disabled:opacity-50"
               onClick={() => add.mutate()}
             >
@@ -383,39 +415,41 @@ function WatercourseRegistration({ projectId, organizationId, actorId, canEdit }
           </p>
         )}
         <div className="space-y-3">
-          {observations.isSuccess && !observations.data.length && (
+          {observations.isSuccess && !visible?.length && (
             <p className="text-sm">Der er endnu ingen gemte fotoobservationer.</p>
           )}
-          {observations.data?.map((o) => (
+          {visible?.map((o) => (
             <article key={o.id} className="border rounded p-3 text-sm space-y-2">
               <strong>
                 {OBSERVATION_KIND_LABELS[o.kind]} · {o.feature_key}
               </strong>
               <p>{o.text}</p>
-              {(o.comparison || o.source_ids.length === 1) && (
-                <button
-                  className="border rounded px-3 py-2"
-                  onClick={() => {
-                    const selection = comparisonSelection(
-                      o.comparison ?? {
-                        beforeId: o.source_ids[0],
-                        afterId: null,
-                        beforeLight: null,
-                        afterLight: null,
-                      },
-                    );
-                    if (selection.beforeId && selection.beforeId === beforeId)
-                      void primary.reload();
-                    if (selection.afterId && selection.afterId === afterId) void secondary.reload();
-                    setBeforeId(selection.beforeId);
-                    setAfterId(selection.afterId);
-                    setBeforeLight(selection.beforeLight);
-                    setAfterLight(selection.afterLight);
-                  }}
-                >
-                  {o.comparison?.afterId ? "Åbn fotopar" : "Åbn kildefoto"}
-                </button>
-              )}
+              {(!place || (o.comparison?.beforeId ?? o.source_ids[0]) === place.photo) &&
+                (o.comparison || o.source_ids.length === 1) && (
+                  <button
+                    className="border rounded px-3 py-2"
+                    onClick={() => {
+                      const selection = comparisonSelection(
+                        o.comparison ?? {
+                          beforeId: o.source_ids[0],
+                          afterId: null,
+                          beforeLight: null,
+                          afterLight: null,
+                        },
+                      );
+                      if (selection.beforeId && selection.beforeId === beforeId)
+                        void primary.reload();
+                      if (selection.afterId && selection.afterId === afterId)
+                        void secondary.reload();
+                      setBeforeId(selection.beforeId);
+                      setAfterId(selection.afterId);
+                      setBeforeLight(selection.beforeLight);
+                      setAfterLight(selection.afterLight);
+                    }}
+                  >
+                    {o.comparison?.afterId ? "Åbn fotopar" : "Åbn kildefoto"}
+                  </button>
+                )}
               <p className="text-xs text-muted-foreground">
                 Kilder: {o.source_ids.join(", ")} · Linjeversion: {o.centerline_version_id} ·{" "}
                 {o.determination_level === "species_suggestion"
@@ -436,6 +470,7 @@ function WatercourseRegistration({ projectId, organizationId, actorId, canEdit }
                   · {o.watercourse_observation_reviews.approved_by}
                 </p>
               ) : (
+                !place &&
                 canEdit && (
                   <button
                     disabled={approve.isPending}
