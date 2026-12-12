@@ -21,13 +21,15 @@ import {
 } from "@/components/reports/ReportDoc";
 import { KLASSE_FARVE } from "@/components/lavbund/LavbundFeltkort";
 import {
+  getLedger,
   getGroefter,
   getMaalepunkter,
   getProject,
   getReadings,
   getTransekter,
 } from "@/services/lavbundService";
-import { ledgerList, ledgerVerify } from "@/services/ledgerService";
+import { lowlandTrace } from "@/services/lavbund-report-trace";
+import { verifyLedgerRows } from "@/services/ledgerService";
 import {
   bygSnapshot,
   beregnOpnaaelse,
@@ -61,19 +63,18 @@ const TILTAG_LABEL: Record<keyof Tiltag, string> = {
 function RapportPage() {
   const { projektId } = Route.useParams();
 
-  const [projekt, readings, transekter, groefter, ledger, kaede, maalepunkter] = useQueries({
+  const [projekt, readings, transekter, groefter, audit, maalepunkter] = useQueries({
     queries: [
       { queryKey: ["lavbund", "project", projektId], queryFn: () => getProject(projektId) },
       { queryKey: ["lavbund", "readings", projektId], queryFn: () => getReadings(projektId) },
       { queryKey: ["lavbund", "transekter", projektId], queryFn: () => getTransekter(projektId) },
       { queryKey: ["lavbund", "groefter", projektId], queryFn: () => getGroefter(projektId) },
       {
-        queryKey: ["lavbund", "ledger", projektId],
-        queryFn: () => ledgerList("lavbund", projektId),
-      },
-      {
-        queryKey: ["lavbund", "ledger-verify", projektId],
-        queryFn: () => ledgerVerify("lavbund", projektId),
+        queryKey: ["lavbund", "report-ledger", projektId],
+        queryFn: async () => {
+          const rows = await getLedger(projektId);
+          return { rows, check: await verifyLedgerRows(rows) };
+        },
       },
       // Samme nøgle som kort-siden, så cachen deles på tværs af faner.
       {
@@ -115,7 +116,16 @@ function RapportPage() {
 
   // Rapporten er et revisionsdokument — den må aldrig vise "0 målepunkter"
   // eller tomme tællinger blot fordi en delforespørgsel stadig indlæser.
-  if (projekt.isLoading || readings.isLoading || maalepunkter.isLoading || !projekt.data || !snap)
+  const inputs = [projekt, readings, transekter, groefter, audit, maalepunkter];
+  if (inputs.some((q) => q.isError))
+    return (
+      <p role="alert">
+        Rapportens datakilder kunne ikke bekræftes. Genindlæs projektet før eksport.
+      </p>
+    );
+  if (!projekt.isLoading && !projekt.data)
+    return <p role="alert">Lavbundsprojektet er ikke tilgængeligt.</p>;
+  if (inputs.some((q) => q.isPending) || !projekt.data || !snap || !audit.data)
     return (
       <div className="p-6">
         <Card className="p-8 h-40 animate-pulse">
@@ -126,12 +136,25 @@ function RapportPage() {
 
   const p = projekt.data;
   const opn = beregnOpnaaelse(p, snap.co2.krediteretTotal, snap.co2.verificeretTotal);
-  const kaedeOk = kaede.data?.ok === true;
+  const ledger = audit.data.rows;
+  const chain = audit.data.check;
+  const trace = lowlandTrace(
+    p,
+    readings.data ?? [],
+    maalepunkter.data ?? [],
+    snap,
+    ledger,
+    chain.ok,
+  );
+  const known = trace.estimate !== null;
   const opnTone = opn.procent >= 90 ? "positive" : opn.procent >= 70 ? "warning" : "negative";
 
   function eksporterSnapshot() {
     if (!snap) return;
-    const blob = new Blob([JSON.stringify(snap, null, 2)], { type: "application/json" });
+    const blob = new Blob(
+      [JSON.stringify({ ...snap, indicatorTrace: trace, co2: known ? snap.co2 : null }, null, 2)],
+      { type: "application/json" },
+    );
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -176,14 +199,14 @@ function RapportPage() {
         <ReportMasthead
           kicker="LavbundsMRV · Verifikationsrapport"
           title={p.navn}
-          subtitle="Målt verifikation af krediteret klimaeffekt — med fuldt revisionsspor"
+          subtitle="Vandstandsmålinger og beregnet klimaeffekt"
           badge={
-            kaedeOk ? (
+            trace.ledger.status === "checked" ? (
               <Pill tone="success">Revisionsspor intakt</Pill>
-            ) : kaede.data ? (
-              <Pill tone="danger">KÆDEBRUD ved post {kaede.data.brud?.seq}</Pill>
+            ) : trace.ledger.status === "broken" ? (
+              <Pill tone="danger">KÆDEBRUD ved post {chain.brud?.seq}</Pill>
             ) : (
-              <Pill tone="default">Kæde verificeres…</Pill>
+              <Pill tone="default">Revisionsspor mangler</Pill>
             )
           }
           meta={[
@@ -199,60 +222,74 @@ function RapportPage() {
         />
 
         {/* Konklusion — det revisor/myndighed skal se på ét blik. */}
-        <ReportSection title="Konklusion — målt verifikation af krediteret effekt">
-          <div className="grid md:grid-cols-[1.2fr_1fr] gap-6 items-start">
-            <div>
-              <ReportHero
-                label="Opnåelsesgrad — målt andel af den lovede effekt"
-                value={opn.procent.toLocaleString("da-DK")}
-                unit="%"
-                tone={opnTone}
-                sub={
-                  <>
-                    Lovet grundlag:{" "}
-                    {opn.lovetKilde === "publiceret_ex_ante"
-                      ? "statens publicerede ex-ante-tal fra forundersøgelsen"
-                      : "genberegnet med statens v12-faktorer"}
-                    {" · "}
-                    {metode.efter.antal} målinger
-                    {metode.baseline.antal > 0 ? " (efter etablering)" : ""} · verifikationsgrad{" "}
-                    {(snap.co2.verifikationsgrad * 100).toFixed(0)} %
-                  </>
-                }
-              />
-              <div className="mt-3">
-                <ReportMeter procent={opn.procent} tone={opnTone} />
+        <ReportSection title="Vandstand og klimaestimat">
+          {!known && (
+            <div role="alert">
+              <strong>Klimaeffekt kan ikke opgøres.</strong>
+              <ul>
+                {trace.missing.map((line) => (
+                  <li key={line}>{line}</li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {known && (
+            <div className="grid md:grid-cols-[1.2fr_1fr] gap-6 items-start">
+              <div>
+                <ReportHero
+                  label="Beregnet andel af forventet effekt"
+                  value={opn.procent.toLocaleString("da-DK")}
+                  unit="%"
+                  tone={opnTone}
+                  sub={
+                    <>
+                      Lovet grundlag:{" "}
+                      {opn.lovetKilde === "publiceret_ex_ante"
+                        ? "statens publicerede ex-ante-tal fra forundersøgelsen"
+                        : "genberegnet med statens v12-faktorer"}
+                      {" · "}
+                      {metode.efter.antal} målinger
+                      {metode.baseline.antal > 0 ? " (efter etablering)" : ""} · verifikationsgrad{" "}
+                      {(snap.co2.verifikationsgrad * 100).toFixed(0)} %
+                    </>
+                  }
+                />
+                <div className="mt-3">
+                  <ReportMeter procent={opn.procent} tone={opnTone} />
+                </div>
+                {opn.procent > 100 && (
+                  <p className="mt-2 text-xs text-muted-foreground">
+                    Beregningen overstiger den forventede effekt. Kontrollér forudsætninger og
+                    måleperiode.
+                  </p>
+                )}
               </div>
-              {opn.procent > 100 && (
-                <p className="mt-2 text-xs text-muted-foreground">
-                  Målt effekt overstiger det krediterede — konsistent med at ex-ante-metoder
-                  systematisk underestimerer (GEST/MoorFutures-data).
-                </p>
-              )}
+              <div className="grid gap-3">
+                <ReportKpi
+                  label="Forventet effekt (ex ante)"
+                  value={`${opn.lovetTotal.toLocaleString("da-DK")} t CO₂e/år`}
+                  sub={
+                    opn.lovetKilde === "publiceret_ex_ante"
+                      ? "Statens publicerede forundersøgelsestal"
+                      : "Genberegnet, v12"
+                  }
+                />
+                <ReportKpi
+                  label="Beregnet ud fra vandstand"
+                  value={`${opn.verificeretTotal.toLocaleString("da-DK")} t CO₂e/år`}
+                  sub={`±${snap.co2.usikkerhedTotal.toFixed(1)} t · ${ledger.length} poster i SHA-256-kædet revisionsspor`}
+                  accent
+                />
+              </div>
             </div>
-            <div className="grid gap-3">
-              <ReportKpi
-                label="Lovet effekt (ex-ante)"
-                value={`${opn.lovetTotal.toLocaleString("da-DK")} t CO₂e/år`}
-                sub={
-                  opn.lovetKilde === "publiceret_ex_ante"
-                    ? "Statens publicerede forundersøgelsestal"
-                    : "Genberegnet, v12"
-                }
-              />
-              <ReportKpi
-                label="Målt verificeret"
-                value={`${opn.verificeretTotal.toLocaleString("da-DK")} t CO₂e/år`}
-                sub={`±${snap.co2.usikkerhedTotal.toFixed(1)} t · ${ledger.data?.length ?? 0} poster i SHA-256-kædet revisionsspor`}
-                accent
-              />
-            </div>
-          </div>
+          )}
           <p className="mt-5 text-xs text-muted-foreground max-w-2xl">
-            Staten krediterer projektets effekt <em>ex-ante</em>. Denne rapport dokumenterer den{" "}
-            <strong>målte</strong> effekt med fuldt revisionsspor, så kommunens klimatal er
-            verificerbare — ikke selvberegnede skøn. Effektfaktorerne er statens egne (se
-            faktorgrundlag).
+            Vandstanden er målt i meter. Klimaeffekten er beregnet i t CO₂e/år. Rapporten
+            dokumenterer ingen udstedte klimakreditter.
+          </p>
+          <p className="mt-2 text-xs break-all">
+            Faktorversion {trace.source.factorVersion} · {trace.source.points.length} målepunkter
+            med data · seneste SHA-256 i revisionssporet {trace.ledger.lastHash ?? "mangler"}.
           </p>
         </ReportSection>
 
@@ -303,35 +340,41 @@ function RapportPage() {
         <ReportSection
           nr={2}
           title="Klima — CO₂-effekt"
-          intro="Krediteret effekt efter statens v12-beregningsark sammenholdt med den målt verificerede effekt."
+          intro="Forventet klimaeffekt og skøn baseret på vandstand."
         >
-          <ReportBars
-            rows={[
-              {
-                label: "Krediteret (v12)",
-                andel: snap.co2.krediteretTotal / co2Max,
-                vaerdi: `${snap.co2.krediteretTotal.toFixed(1)} t`,
-                farve: DOC_BLAA,
-                sub: `${snap.co2.krediteretTonPrHa.toFixed(1)} t/ha`,
-              },
-              {
-                label: "Verificeret (målt)",
-                andel: snap.co2.verificeretTotal / co2Max,
-                vaerdi: `${snap.co2.verificeretTotal.toFixed(1)} t`,
-                farve: DOC_GROEN,
-                sub: `±${snap.co2.usikkerhedTotal.toFixed(1)}`,
-              },
-            ]}
-          />
-          <p className="mt-2.5 text-[11px] text-muted-foreground">
-            t CO₂e/år · verifikationsgrad {(snap.co2.verifikationsgrad * 100).toFixed(0)} % af
-            arealet dokumenteret i våd tilstand.
-          </p>
+          {known ? (
+            <>
+              <ReportBars
+                rows={[
+                  {
+                    label: "Forventet (v12)",
+                    andel: snap.co2.krediteretTotal / co2Max,
+                    vaerdi: `${snap.co2.krediteretTotal.toFixed(1)} t`,
+                    farve: DOC_BLAA,
+                    sub: `${snap.co2.krediteretTonPrHa.toFixed(1)} t/ha`,
+                  },
+                  {
+                    label: "Beregnet skøn",
+                    andel: snap.co2.verificeretTotal / co2Max,
+                    vaerdi: `${snap.co2.verificeretTotal.toFixed(1)} t`,
+                    farve: DOC_GROEN,
+                    sub: `±${snap.co2.usikkerhedTotal.toFixed(1)}`,
+                  },
+                ]}
+              />
+              <p className="mt-2.5 text-[11px] text-muted-foreground">
+                t CO₂e/år · vægtet andel af vandstandsmålinger{" "}
+                {(snap.co2.verifikationsgrad * 100).toFixed(0)} %. {trace.source.formula}.
+              </p>
+            </>
+          ) : (
+            <p>Beregningsgrundlag mangler. Se oversigten ovenfor.</p>
+          )}
         </ReportSection>
 
         <ReportSection
           nr={3}
-          title="Arealfordeling pr. afvandingsklasse (målt)"
+          title="Vandstandsmålinger pr. afvandingsklasse"
           intro="Andel af målingerne pr. afvandingsklasse (Naturstyrelsens klasseskala, våd → tør)."
         >
           <ReportBars
@@ -443,7 +486,7 @@ function RapportPage() {
                 }`,
               },
               { label: "Grøfte-strækninger", value: `${groefter.data?.length ?? 0}` },
-              { label: "Ledger-poster", value: `${ledger.data?.length ?? 0}` },
+              { label: "Ledger-poster", value: `${ledger.length}` },
             ]}
           />
 
@@ -515,7 +558,7 @@ function RapportPage() {
         <ReportSection
           nr={6}
           title="Afvigelser & korrigerende handlinger"
-          intro="Registrerede afvigelser nedskriver ikke det krediterede tal — de dokumenterer, hvor målt tilstand afviger fra det forudsatte, og hvilken korrigerende handling der er iværksat. Kun den verificerede andel indgår i den målte effekt."
+          intro="Følg afvigelser i vandstand og de registrerede handlinger op, før klimaestimatet anvendes."
         >
           {p.afvigelser.length === 0 ? (
             <p className="text-sm text-muted-foreground">
@@ -543,15 +586,9 @@ function RapportPage() {
         </ReportSection>
 
         <ReportNote title="Metodisk kontekst">
-          Statens kreditering sker ex-ante ud fra kortlagt tørvejord og forventet vandstandshævning.
-          Empiriske eftermålinger på tyske MoorFutures-projekter og GEST-baserede opgørelser viser,
-          at ex-ante/proxy-metoder systematisk <strong>underestimerer</strong> den faktiske
-          klimaeffekt i langt de fleste scenarier (~96–98 % af de undersøgte). Målt verifikation som
-          i denne rapport vil derfor typisk vise en effekt, der er lig med eller større end den
-          krediterede — aldrig et grundlag for at nedskrive den. Se{" "}
-          <span className="font-mono">docs/lavbund-mrv-positionering.md</span> for kilder og
-          regulatorisk kontekst (bl.a. VLP-ordningens ex-ante-fokus og sørestaurerings-præcedensen
-          for honorering af eftermåling).
+          Vandstandsdata beskriver de registrerede steder og tidspunkter. Effektberegningen afhænger
+          af areal, faktorversion og målepunkternes dækning. Revisionssporet viser registrerede
+          hændelser. Faglig godkendelse skal dokumenteres særskilt.
         </ReportNote>
 
         <ReportSection

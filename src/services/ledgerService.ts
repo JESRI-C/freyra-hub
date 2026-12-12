@@ -88,8 +88,17 @@ export interface KaedeResultat {
 
 export async function ledgerVerify(modul: string, sagId: string): Promise<KaedeResultat> {
   const rows = await loadRows(modul, sagId);
+  return verifyLedgerRows(rows);
+}
+
+export async function verifyLedgerRows(rows: readonly LedgerPost[]): Promise<KaedeResultat> {
   let prev = "GENESIS";
-  for (const p of rows) {
+  for (const [index, p] of rows.entries()) {
+    if (p.seq !== index + 1)
+      return {
+        ok: false,
+        brud: { seq: p.seq, forventet: String(index + 1), faktisk: String(p.seq) },
+      };
     if (p.prevHash !== prev) {
       return { ok: false, brud: { seq: p.seq, forventet: prev, faktisk: p.prevHash } };
     }
