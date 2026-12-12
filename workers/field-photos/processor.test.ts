@@ -203,16 +203,35 @@ describe("field photo derivative", () => {
       makeFieldPhotoPreview(f.client, f.images, upload, "https://synthetic.supabase.co", f.fetcher),
     ).rejects.toMatchObject({ code: "source_changed" });
   });
+  it.each([
+    ["unavailable", { data: null, error: { statusCode: "503" } }],
+    ["empty", { data: null, error: null }],
+  ])("retries a duplicate preview download after an %s response", async (_, response) => {
+    const f = fixture();
+    f.stored.mockResolvedValue({ error: { statusCode: "409" } });
+    f.download.mockResolvedValue(response);
+    await expect(
+      makeFieldPhotoPreview(f.client, f.images, upload, "https://synthetic.supabase.co", f.fetcher),
+    ).rejects.toMatchObject({ code: "processing_failed" });
+    expect(f.download).toHaveBeenCalledWith(f.stored.mock.calls[0][0]);
+    expect(f.stored).toHaveBeenCalledTimes(1);
+  });
 });
 describe("bounded background processing", () => {
-  function queue(stage = "preview") {
+  const verificationLeaseId = "fd305000-0000-4000-8000-000000000002";
+  function queue(stage = "preview", replies: Record<string, unknown> = {}) {
     const f = fixture(),
       claims = [{ upload, job: { ...job, stage }, receipt: stage === "preview" ? receipt : null }];
     f.rpc.mockImplementation(async (name: string, args: Record<string, unknown> = {}) => {
+      if (Object.hasOwn(replies, name)) {
+        const reply = replies[name];
+        if (reply instanceof Error) throw reply;
+        return reply;
+      }
       if (name === "claim_field_photo_background")
         return { data: claims.shift() ?? null, error: null };
       if (name === "prepare_field_photo_verification")
-        return { data: { upload, receipt: null, leaseId }, error: null };
+        return { data: { upload, receipt: null, leaseId: verificationLeaseId }, error: null };
       if (name === "complete_field_photo_verification") return { data: [receipt], error: null };
       if (name === "complete_field_photo_preview")
         return {
@@ -240,9 +259,118 @@ describe("bounded background processing", () => {
     });
     return { ...f, claims };
   }
+  const hash = async () => ({ sha256: sha, sizeBytes: 8 });
+  const preview = async () => ({ sha256: "b".repeat(64), sizeBytes: 24, width: 3, height: 2 });
+  const verifyPreview = async () => ({
+    object_id: received.object_id!,
+    object_version: "v1",
+    object_updated_at: received.object_updated_at!,
+    storage_path: fieldPhotoPreviewPath(projectId, uploadId, "b".repeat(64)),
+  });
+  describe.each([
+    ["verify", "prepare_field_photo_verification"],
+    ["verify", "complete_field_photo_verification"],
+    ["verify", "advance_field_photo_background"],
+    ["preview", "prepare_field_photo_preview_commit"],
+    ["preview", "complete_field_photo_preview"],
+  ])("%s phase / %s", (stage, operation) => {
+    it.each([
+      ["40001", "processing_failed"],
+      ["PT409", "processing_failed"],
+      ["", "processing_failed"],
+      ["42501", "access_revoked"],
+      ["23514", "source_changed"],
+      ["P0002", "source_changed"],
+      ["P0003", "source_changed"],
+    ])("maps RPC error '%s' to %s on the claimed lease", async (code, expected) => {
+      const f = queue(stage, { [operation]: { data: null, error: { code } } });
+      const counts = await runFieldPhotoBackground(
+        f.client,
+        f.images,
+        "https://synthetic.supabase.co",
+        {
+          hash,
+          preview,
+          verifyPreview:
+            operation === "prepare_field_photo_preview_commit" ? undefined : verifyPreview,
+        },
+      );
+      expect(counts).toEqual({ claimed: 1, verified: 0, previews: 0, failed: 1 });
+      expect(f.rpc).toHaveBeenCalledWith(
+        operation,
+        expect.objectContaining({ p_upload_id: uploadId }),
+      );
+      expect(f.rpc).toHaveBeenCalledWith("fail_field_photo_background", {
+        p_upload_id: uploadId,
+        p_lease_id: leaseId,
+        p_error: expected,
+      });
+      if (operation === "complete_field_photo_verification") {
+        expect(f.rpc).toHaveBeenCalledWith("release_field_photo_verification", {
+          p_upload_id: uploadId,
+          p_lease_id: verificationLeaseId,
+          p_error: "verification_failed",
+        });
+        expect(f.rpc).not.toHaveBeenCalledWith("advance_field_photo_background", expect.anything());
+      }
+      if (operation === "prepare_field_photo_preview_commit")
+        expect(f.rpc).not.toHaveBeenCalledWith("complete_field_photo_preview", expect.anything());
+    });
+  });
+  it.each([
+    ["missing", null],
+    ["empty", []],
+    ["duplicate", [receipt, receipt]],
+    ["malformed", [{}]],
+    ["wrong object", [{ ...receipt, object_version: "another-version" }]],
+  ])("does not advance on an invalid verification reply (%s)", async (_, data) => {
+    const f = queue("verify", { complete_field_photo_verification: { data, error: null } });
+    await runFieldPhotoBackground(f.client, f.images, "https://synthetic.supabase.co", { hash });
+    expect(f.rpc).not.toHaveBeenCalledWith("advance_field_photo_background", expect.anything());
+    expect(f.rpc).toHaveBeenCalledWith(
+      "fail_field_photo_background",
+      expect.objectContaining({ p_error: "processing_failed" }),
+    );
+  });
+  it("preserves revoked access even when releasing the verification lease fails", async () => {
+    const f = queue("verify", {
+      complete_field_photo_verification: { data: null, error: { code: "42501" } },
+      release_field_photo_verification: new Error("offline"),
+    });
+    await runFieldPhotoBackground(f.client, f.images, "https://synthetic.supabase.co", { hash });
+    expect(f.rpc).toHaveBeenCalledWith("fail_field_photo_background", {
+      p_upload_id: uploadId,
+      p_lease_id: leaseId,
+      p_error: "access_revoked",
+    });
+  });
+  it("resumes from a verified receipt after losing the commit reply without hashing twice", async () => {
+    const f = queue("verify", { complete_field_photo_verification: new Error("offline") });
+    const compute = vi.fn(hash);
+    const tick = () =>
+      runFieldPhotoBackground(f.client, f.images, "https://synthetic.supabase.co", {
+        hash: compute,
+        preview,
+        verifyPreview,
+      });
+    expect(await tick()).toMatchObject({ verified: 0, failed: 1 });
+    expect(f.rpc).toHaveBeenCalledWith("fail_field_photo_background", {
+      p_upload_id: uploadId,
+      p_lease_id: leaseId,
+      p_error: "processing_failed",
+    });
+    // A committed receipt moves the next SQL claim straight to the preview stage.
+    const newLease = "fd305000-0000-4000-8000-000000000003";
+    f.claims.push({ upload, job: { ...job, lease_id: newLease }, receipt });
+    expect(await tick()).toEqual({ claimed: 1, verified: 0, previews: 1, failed: 0 });
+    expect(compute).toHaveBeenCalledTimes(1);
+    expect(f.rpc).toHaveBeenCalledWith(
+      "complete_field_photo_preview",
+      expect.objectContaining({ p_upload_id: uploadId, p_lease_id: newLease }),
+    );
+  });
   it("persists a successful byte receipt before advancing to the preview phase", async () => {
-    const f = queue("verify"),
-      hash = vi.fn().mockResolvedValue({ sha256: sha, sizeBytes: 8 });
+    const f = queue("verify");
     expect(
       await runFieldPhotoBackground(f.client, f.images, "https://synthetic.supabase.co", { hash }),
     ).toMatchObject({ verified: 1, previews: 0, failed: 0 });
@@ -252,38 +380,21 @@ describe("bounded background processing", () => {
     });
   });
   it("records preview completion only after its actual source and derivative hashes are bound", async () => {
-    const f = queue(),
-      preview = vi
-        .fn()
-        .mockResolvedValue({ sha256: "b".repeat(64), sizeBytes: 24, width: 3, height: 2 });
+    const f = queue();
     expect(
       await runFieldPhotoBackground(f.client, f.images, "https://synthetic.supabase.co", {
         preview,
-        verifyPreview: async () => ({
-          object_id: received.object_id!,
-          object_version: "v1",
-          object_updated_at: received.object_updated_at!,
-          storage_path: "unused",
-        }),
+        verifyPreview,
       }),
     ).toMatchObject({ previews: 1, failed: 0 });
   });
   it("records a failure and continues to the next unrelated job", async () => {
     const f = queue();
     f.claims.push(f.claims[0]);
-    const preview = vi
-      .fn()
-      .mockRejectedValueOnce(new Error("decoder unavailable"))
-      .mockResolvedValue({ sha256: "b".repeat(64), sizeBytes: 24, width: 3, height: 2 });
     expect(
       await runFieldPhotoBackground(f.client, f.images, "https://synthetic.supabase.co", {
-        preview,
-        verifyPreview: async () => ({
-          object_id: received.object_id!,
-          object_version: "v1",
-          object_updated_at: received.object_updated_at!,
-          storage_path: "unused",
-        }),
+        preview: vi.fn(preview).mockRejectedValueOnce(new Error("decoder unavailable")),
+        verifyPreview,
       }),
     ).toMatchObject({ claimed: 2, previews: 1, failed: 1 });
     expect(f.rpc).toHaveBeenCalledWith(
@@ -294,19 +405,11 @@ describe("bounded background processing", () => {
   it("bounds every tick to four claims", async () => {
     const f = queue();
     while (f.claims.length < 5) f.claims.push(f.claims[0]);
-    const preview = vi
-      .fn()
-      .mockResolvedValue({ sha256: "b".repeat(64), sizeBytes: 24, width: 3, height: 2 });
     expect(
       (
         await runFieldPhotoBackground(f.client, f.images, "https://synthetic.supabase.co", {
           preview,
-          verifyPreview: async () => ({
-            object_id: received.object_id!,
-            object_version: "v1",
-            object_updated_at: received.object_updated_at!,
-            storage_path: "unused",
-          }),
+          verifyPreview,
         })
       ).claimed,
     ).toBe(4);

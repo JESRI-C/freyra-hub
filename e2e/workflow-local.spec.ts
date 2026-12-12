@@ -1,11 +1,123 @@
 import { expect, test, type Dialog, type Locator, type Page, type Route } from "@playwright/test";
-import { createClient } from "@supabase/supabase-js";
+import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { createHash } from "node:crypto";
 import { mkdir, readFile } from "node:fs/promises";
+import { isDeepStrictEqual } from "node:util";
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
-import { fixture, login } from "./disposable-local-fixture";
+import { fixture, login, type FixtureActor, type LocalFixture } from "./disposable-local-fixture";
 import { syntheticPhoto } from "./synthetic-photo";
 import { readZip } from "./read-zip";
+
+async function localActor(data: LocalFixture, actor: FixtureActor) {
+  if (!actor?.email?.endsWith("@example.test") || !actor.id || !actor.password)
+    throw new Error("A synthetic local account is required.");
+  const client = createClient(data.api.url, data.api.anonKey, {
+    auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
+  });
+  const login = await client.auth.signInWithPassword({
+    email: actor.email,
+    password: actor.password,
+  });
+  if (login.error || !login.data.session || login.data.user.id !== actor.id)
+    throw new Error("Synthetic account authentication failed.");
+  return client;
+}
+
+async function verifyPrivateOriginal(
+  data: LocalFixture,
+  worker: SupabaseClient,
+  upload: { id: string; storage_path: string },
+  expectedHash: string,
+) {
+  const { projectId, actionId } = data.workflow;
+  const path = upload.storage_path;
+  if (path !== `${projectId}/field-uploads/${upload.id}/original`)
+    throw new Error("Unexpected synthetic original location.");
+  const readRows = (client: SupabaseClient) =>
+    Promise.all([
+      client.from("projects").select("id").eq("id", projectId),
+      client.from("actions").select("id").eq("project_id", projectId).eq("id", actionId),
+      client.from("field_photo_uploads").select("id").eq("id", upload.id),
+    ]);
+  const permitted = await readRows(worker);
+  if (!permitted.every((result) => !result.error && result.data.length === 1))
+    throw new Error("The employee could not read the synthetic case, job and photo record.");
+  // Use the same authenticated Storage API for both actors. A signed URL would
+  // carry its own permission and cannot demonstrate per-user isolation.
+  const original = await worker.storage.from("project-media").download(path);
+  if (
+    original.error ||
+    createHash("sha256")
+      .update(new Uint8Array(await original.data.arrayBuffer()))
+      .digest("hex") !== expectedHash
+  )
+    throw new Error("The employee could not retrieve the exact synthetic original.");
+
+  if (
+    [data.field, data.manager, data.registryAdmin].some((actor) => actor.id === data.outsider?.id)
+  )
+    throw new Error("The outsider must be an independent synthetic account.");
+  const outsider = await localActor(data, data.outsider);
+  try {
+    const hidden = await readRows(outsider);
+    if (!hidden.every((result) => !result.error && result.data.length === 0))
+      throw new Error("The synthetic case, job and photo record must be hidden from the outsider.");
+    const denied = await outsider.storage.from("project-media").download(path);
+    // Storage may mask an inaccessible object as missing, including an API
+    // status of 404 inside an HTTP 400 response. Network failures never pass.
+    const error = denied.error;
+    if (
+      denied.data !== null ||
+      error?.name !== "StorageApiError" ||
+      !(
+        error.status === 403 ||
+        error.status === 404 ||
+        (error.status === 400 &&
+          ["403", "404", "AccessDenied", "NoSuchKey"].includes(String(error.statusCode)))
+      )
+    )
+      throw new Error("Private Storage must explicitly deny the outsider access to the original.");
+  } finally {
+    await outsider.auth.signOut({ scope: "local" });
+  }
+  console.info("workflow checkpoint: case and original isolated between synthetic accounts");
+}
+
+async function otherJobs(worker: SupabaseClient, data: LocalFixture) {
+  const { actionId, projectId } = data.workflow;
+  const jobs = await worker
+    .from("actions")
+    .select("*")
+    .eq("project_id", projectId)
+    .neq("id", actionId)
+    .order("id");
+  if (jobs.error || !jobs.data.some((job) => job.id === data.startActionId))
+    throw new Error("The independent synthetic job must be visible for comparison.");
+  // These histories are append-only. Compare their identities before and after
+  // this flow, independently of any changes made by earlier planning tests.
+  const histories = await Promise.all(
+    [
+      "work_order_lifecycle_versions",
+      "work_order_plan_versions",
+      "work_order_assignment_versions",
+      "work_order_time_versions",
+      "work_order_material_versions",
+      "field_job_versions",
+    ].map(async (table) => {
+      const rows = await worker
+        .from(table)
+        .select("id,action_id")
+        .eq("project_id", projectId)
+        .neq("action_id", actionId)
+        .order("id");
+      if (rows.error) throw new Error("Could not compare synthetic job histories.");
+      return rows.data;
+    }),
+  );
+  if (!histories[0].some((row) => row.action_id === data.startActionId))
+    throw new Error("The independent synthetic job must have a visible history.");
+  return { jobs: jobs.data, histories };
+}
 
 async function myJob(page: Page, actionId: string) {
   await page.goto(`/opgaver?job=${encodeURIComponent(actionId)}`);
@@ -127,14 +239,8 @@ test("employee corrects a returned job from the map and a separate manager appro
   const { actionId, projectId, cardIds } = data.workflow;
   const photo = syntheticPhoto();
   const sha256 = createHash("sha256").update(photo).digest("hex");
-  const worker = createClient(data.api.url, data.api.anonKey, {
-    auth: { persistSession: false, autoRefreshToken: false },
-  });
-  const signedIn = await worker.auth.signInWithPassword({
-    email: data.field.email,
-    password: data.field.password,
-  });
-  if (signedIn.error) throw new Error("Synthetic worker API login failed.");
+  const worker = await localActor(data, data.field);
+  const initialOtherJobs = await otherJobs(worker, data);
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.setViewportSize({ width: 390, height: 844 });
@@ -305,13 +411,14 @@ test("employee corrects a returned job from the map and a separate manager appro
     .toBe(1);
   const uploaded = await worker
     .from("field_photo_uploads")
-    .select("id")
+    .select("id,storage_path")
     .eq("project_id", projectId)
     .eq("captured_action_id", actionId)
     .single();
   if (uploaded.error) throw new Error("Synthetic original identity missing.");
   const uploadId = uploaded.data.id;
-  expect(uploadId).toBe(lostUploadId);
+  if (uploadId !== lostUploadId)
+    throw new Error("Photo retry changed the synthetic upload identity.");
   await expect
     .poll(
       async () => {
@@ -326,6 +433,7 @@ test("employee corrects a returned job from the map and a separate manager appro
       { timeout: 90_000 },
     )
     .toMatchObject({ status: "verified", sha256 });
+  await verifyPrivateOriginal(data, worker, uploaded.data, sha256);
   await expect
     .poll(async () => {
       const result = await worker
@@ -653,5 +761,8 @@ test("employee corrects a returned job from the map and a separate manager appro
     true,
   );
   expect(errors).toEqual([]);
+  if (!isDeepStrictEqual(initialOtherJobs, await otherJobs(worker, data)))
+    throw new Error("Another synthetic job or its history changed during the workflow.");
+  console.info("workflow checkpoint: other jobs and version histories unchanged");
   await worker.auth.signOut({ scope: "local" });
 });
