@@ -123,7 +123,7 @@ function Customers({ organizationId, actorId }: { organizationId: string; actorI
   return (
     <section aria-label="Kunder og sager" className="space-y-5 [overflow-wrap:anywhere]">
       <div className="flex flex-wrap items-end gap-3">
-        <label className="min-w-0 flex-1 text-sm font-medium">
+        <label className="min-w-0 basis-full text-sm font-medium sm:flex-1">
           Søg kunder
           <input
             className={control}
@@ -133,6 +133,9 @@ function Customers({ organizationId, actorId }: { organizationId: string; actorI
             disabled={locked}
             onChange={(e) => setFilters({ ...filters, search: e.target.value, offset: 0 })}
           />
+          <span className="mt-1 block text-xs text-muted-foreground">
+            Søg på navn, kundenummer, CVR eller sagsreference.
+          </span>
         </label>
         <label className="flex min-h-11 items-center gap-2 text-sm">
           <input
@@ -206,6 +209,17 @@ function Customers({ organizationId, actorId }: { organizationId: string; actorI
                           {customer.data.archived ? " · Arkiveret" : ""}
                         </span>
                       </button>
+                      {customer.matchedCase && !locked && (
+                        <Link
+                          className="mt-1 flex min-h-11 items-center gap-1 px-3 text-sm text-primary underline"
+                          to="/app/projects/$slug"
+                          params={{ slug: customer.matchedCase.projectId }}
+                          search={{ tab: "handlinger" }}
+                        >
+                          Åbn jobs på {customer.matchedCase.number} ·{" "}
+                          {customer.matchedCase.customerReference}
+                        </Link>
+                      )}
                     </li>
                   ))}
                 </ul>

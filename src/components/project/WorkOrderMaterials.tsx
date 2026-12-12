@@ -150,6 +150,7 @@ export function WorkOrderMaterials({
   onEditing?: (editing: boolean) => void;
 }) {
   const pendingKey = pendingUsageKey("material", { ...scope, actorId, actionId });
+  const cache = useQueryClient();
   const [pending, setPending] = useState(() =>
     canWrite ? readPendingUsage(pendingKey, pendingMaterial) : undefined,
   );
@@ -259,7 +260,18 @@ export function WorkOrderMaterials({
         ? await client.from(table).select().match(payload).eq("actor_id", actorId).maybeSingle()
         : result;
       const receipt = rowSchema.safeParse(recovered.data);
-      if (!receipt.success || receipt.data.id !== id || receipt.data.actor_id !== actorId) {
+      if (
+        !receipt.success ||
+        receipt.data.id !== id ||
+        receipt.data.actor_id !== actorId ||
+        receipt.data.entry_id !== payload.entry_id ||
+        receipt.data.version !== payload.version ||
+        receipt.data.unit !== payload.unit ||
+        receipt.data.quantity_milli !== payload.quantity_milli ||
+        receipt.data.reason !== payload.reason ||
+        receipt.data.material !== payload.material ||
+        (receipt.data.catalog_id ?? null) !== (attempt.catalogId ?? null)
+      ) {
         const conflict =
           !recovered.error && !recovered.data && workOrderUsageConflict(result.error);
         if (conflict) {
@@ -278,6 +290,7 @@ export function WorkOrderMaterials({
       setPending(undefined);
       setDraft(undefined);
       setMessage("Materialeforbrug gemt.");
+      void cache.invalidateQueries({ queryKey: ["work-order-usage", actorId, scope, actionId] });
       await rows.refetch();
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Materialet kunne ikke gemmes.");

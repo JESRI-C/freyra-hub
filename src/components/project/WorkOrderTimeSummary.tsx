@@ -5,6 +5,7 @@ import { z } from "zod";
 import { createActorBoundSupabaseClient } from "@/lib/supabase/client";
 import { formatWorkOrderHours, WorkOrderEstimatedHoursSchema } from "@/lib/work-order-plan";
 import { WorkOrderTimeReview } from "./WorkOrderTimeReview";
+import { WorkOrderUsagePanel } from "./WorkOrderUsagePanel";
 import type { ProjectScope } from "@/services/project-workspace-service";
 
 const summarySchema = z.object({
@@ -46,7 +47,7 @@ export function WorkOrderTimeSummary({
     <section aria-label="Timeoverblik" className="space-y-2 rounded-xl border bg-card p-4">
       <h3 className="font-semibold">Timeoverblik</h3>
       <p className="text-sm text-muted-foreground">
-        Seneste tidsregistrering pr. udfører og dato for hele opgaven.
+        Seneste tid pr. udfører og dato efter pause. Afviste timer er udeladt.
       </p>
       {query.isPending && <p role="status">Henter timeoverblik…</p>}
       {query.isError && (
@@ -92,7 +93,7 @@ export function WorkOrderTimeSummary({
         }}
       >
         <summary className="min-h-11 cursor-pointer py-2 text-sm font-medium">
-          Godkend registreret tid
+          Gennemgå registreret tid
         </summary>
         {reviewOpened && (
           <WorkOrderTimeReview
@@ -103,6 +104,7 @@ export function WorkOrderTimeSummary({
           />
         )}
       </details>
+      <WorkOrderUsagePanel scope={scope} actorId={actorId} actionId={actionId} />
     </section>
   );
 }

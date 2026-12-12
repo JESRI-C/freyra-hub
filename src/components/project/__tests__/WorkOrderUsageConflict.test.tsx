@@ -33,21 +33,27 @@ beforeEach(() => {
   mock.rpc.mockReset();
   mock.insert.mockReset();
   mock.recovery.mockReset().mockResolvedValue({ data: null, error: null });
-  mock.rpc.mockResolvedValue({
-    data: [
-      {
-        id: id(6),
-        entry_id: id(6),
-        actor_id: actorId,
-        material: "DEMO · Planter",
-        unit: "stk",
-        quantity_milli: 1000,
-        version: 1,
-        reason: "",
-      },
-    ],
-    error: null,
-  });
+  mock.rpc.mockImplementation((name: string) =>
+    name === "next_rejected_work_order_day"
+      ? {
+          abortSignal: async () => ({ data: null, error: null }),
+        }
+      : Promise.resolve({
+          data: [
+            {
+              id: id(6),
+              entry_id: id(6),
+              actor_id: actorId,
+              material: "DEMO · Planter",
+              unit: "stk",
+              quantity_milli: 1000,
+              version: 1,
+              reason: "",
+            },
+          ],
+          error: null,
+        }),
+  );
   mock.from.mockImplementation((table: string) => {
     const response = Promise.resolve({
       data:
@@ -128,21 +134,36 @@ for (const kind of ["time", "material"] as const) {
     );
     await act(async () => edit!.click());
     await fill(kind === "time" ? "Arbejdstid i minutter" : "Mængde", kind === "time" ? "90" : "2");
+    if (kind === "time") await fill("Pause i minutter", "15");
     await fill("Årsag til rettelse", "Fiktiv rettelse");
     await submit();
     const attempted = mock.insert.mock.calls[0][0];
+    if (kind === "time") expect(attempted).toMatchObject({ minutes: 75, break_minutes: 15 });
     const key = pendingUsageKey(kind, { ...scope, actorId, actionId });
     expect(JSON.parse(localStorage.getItem(key)!).id).toBe(attempted.id);
 
     await act(async () => root.unmount());
     cache.clear();
     root = createRoot(host);
-    mock.recovery.mockResolvedValueOnce({ data: { ...attempted, actor_id: actorId }, error: null });
     await renderPanel();
     expect(host.querySelector("form")).not.toBeNull();
     expect(host.textContent).toContain("Registreringen er gemt på denne enhed");
+    if (kind === "time") expect(host.textContent).toContain("Efter pause · 75 min.");
+    mock.recovery.mockResolvedValueOnce({
+      data: {
+        ...attempted,
+        actor_id: actorId,
+        ...(kind === "time" ? { break_minutes: 3 } : { quantity_milli: 2001 }),
+      },
+      error: null,
+    });
+    await submit();
+    expect(host.querySelector("form")).not.toBeNull();
+    expect(JSON.parse(localStorage.getItem(key)!).id).toBe(attempted.id);
+    mock.recovery.mockResolvedValueOnce({ data: { ...attempted, actor_id: actorId }, error: null });
     await submit();
     expect(mock.insert.mock.calls[1][0]).toEqual(attempted);
+    expect(mock.insert.mock.calls[2][0]).toEqual(attempted);
     expect(localStorage.getItem(key)).toBeNull();
     expect(host.querySelector("form")).toBeNull();
   });

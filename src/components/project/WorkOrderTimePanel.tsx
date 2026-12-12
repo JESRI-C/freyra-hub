@@ -17,17 +17,20 @@ import type { ProjectScope } from "@/services/project-workspace-service";
 import { useWorkOrderEditorLock } from "./useWorkOrderEditorLock";
 
 const table = "work_order_time_versions";
-const fields = "id,version,minutes,reason";
+const fields = "id,version,minutes,break_minutes,reason";
 const rowSchema = z.object({
   id: z.string().uuid(),
   version: z.number().int().positive(),
   minutes: z.number().int().min(0).max(1440),
+  break_minutes: z.number().int().min(0).max(1440).default(0),
   reason: z.string(),
   work_order_time_approvals: z.object({ time_id: z.string().uuid() }).nullable().optional(),
+  work_order_time_rejections: z.object({ reason: z.string() }).nullable().optional(),
 });
 const pendingTime = usageAttempt.extend({
   date: CalendarDate,
   minutes: rowSchema.shape.minutes,
+  breakMinutes: z.number().int().min(0).max(1440).optional(),
   reason: z.string().max(1000),
   base: z.number().int().nonnegative(),
 });
@@ -53,11 +56,17 @@ export function WorkOrderTimePanel({
     canWrite ? readPendingUsage(pendingKey, pendingTime) : undefined,
   );
   const [date, setDate] = useState(() => pending?.date ?? format(new Date(), "yyyy-MM-dd"));
-  const [draft, setDraft] = useState<{ minutes: string; reason: string; base: number } | undefined>(
-    () =>
-      pending
-        ? { minutes: String(pending.minutes), reason: pending.reason, base: pending.base }
-        : undefined,
+  const [draft, setDraft] = useState<
+    { minutes: string; pause: string; reason: string; base: number } | undefined
+  >(() =>
+    pending
+      ? {
+          minutes: String(pending.minutes + (pending.breakMinutes ?? 0)),
+          pause: String(pending.breakMinutes ?? 0),
+          reason: pending.reason,
+          base: pending.base,
+        }
+      : undefined,
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -68,7 +77,7 @@ export function WorkOrderTimePanel({
   const scoped = () =>
     db()
       .from(table)
-      .select(fields + ",work_order_time_approvals(time_id)")
+      .select(fields + ",work_order_time_approvals(time_id),work_order_time_rejections(reason)")
       .eq("organization_id", scope.organizationId)
       .eq("project_id", scope.projectId)
       .eq("action_id", actionId)
@@ -85,22 +94,53 @@ export function WorkOrderTimePanel({
     },
   });
   const latest = time.data?.[0];
+  const rejectedDayKey = ["work-order-rejected-day", actorId, scope, actionId];
+  const rejectedDay = useQuery({
+    queryKey: rejectedDayKey,
+    enabled: canWrite,
+    retry: false,
+    queryFn: async ({ signal }) => {
+      const { data, error } = await db()
+        .rpc("next_rejected_work_order_day", {
+          p_organization_id: scope.organizationId,
+          p_project_id: scope.projectId,
+          p_action_id: actionId,
+        })
+        .abortSignal(signal);
+      if (error) throw new Error("Afviste timer kunne ikke hentes.");
+      return CalendarDate.nullable().parse(data);
+    },
+  });
+  const nextDay = rejectedDay.isSuccess ? rejectedDay.data : null;
 
   async function save() {
     if (!canWrite || !draft || inFlight.current || (!pending && !time.isSuccess)) return;
-    const minutes = Number(draft.minutes);
+    const gross = Number(draft.minutes);
+    const breakMinutes = Number(draft.pause);
+    const minutes = gross - breakMinutes;
     const reason = draft.reason.trim();
-    if (!/^\d{1,4}$/.test(draft.minutes) || minutes > 1440 || (!draft.base && minutes === 0)) {
+    if (!/^\d{1,4}$/.test(draft.minutes) || gross > 1440 || (!draft.base && gross === 0)) {
       setError(
         draft.base ? "Angiv 0 til 1.440 hele minutter." : "Angiv 1 til 1.440 hele minutter.",
       );
+      return;
+    }
+    if (!/^\d{0,4}$/.test(draft.pause) || minutes < 0 || (gross > 0 && minutes === 0)) {
+      setError("Angiv pausen i hele minutter. Den skal være kortere end arbejdstiden.");
       return;
     }
     if (draft.base && !reason) {
       setError("Angiv en årsag til rettelsen.");
       return;
     }
-    const attempt = pending ?? { id: crypto.randomUUID(), date, minutes, reason, base: draft.base };
+    const attempt = pending ?? {
+      id: crypto.randomUUID(),
+      date,
+      minutes,
+      breakMinutes,
+      reason,
+      base: draft.base,
+    };
     const id = attempt.id;
     const version = attempt.base + 1;
     inFlight.current = true;
@@ -115,6 +155,7 @@ export function WorkOrderTimePanel({
           id,
           version,
           minutes: attempt.minutes,
+          break_minutes: attempt.breakMinutes ?? 0,
           reason: attempt.reason,
           action_id: actionId,
           project_id: scope.projectId,
@@ -130,6 +171,7 @@ export function WorkOrderTimePanel({
         row.data.id !== id ||
         row.data.version !== version ||
         row.data.minutes !== attempt.minutes ||
+        row.data.break_minutes !== (attempt.breakMinutes ?? 0) ||
         row.data.reason !== attempt.reason
       ) {
         const conflict =
@@ -154,6 +196,11 @@ export function WorkOrderTimePanel({
         queryKey: ["work-order-time-summary", actorId, scope, actionId],
       });
       void cache.invalidateQueries({ queryKey: ["project-work-time", actorId, scope] });
+      void cache.invalidateQueries({
+        queryKey: ["work-order-time-review", actorId, scope, actionId],
+      });
+      void cache.invalidateQueries({ queryKey: ["work-order-usage", actorId, scope, actionId] });
+      void cache.invalidateQueries({ queryKey: rejectedDayKey });
       clearPendingUsage(pendingKey, id);
       setPending(undefined);
       setDraft(undefined);
@@ -174,6 +221,24 @@ export function WorkOrderTimePanel({
       <p>
         Angiv dagens samlede arbejdstid på denne opgave. En rettelse bliver gemt som en ny version.
       </p>
+      {canWrite && nextDay && nextDay !== date && (
+        <button
+          type="button"
+          className={button + " border-primary text-primary"}
+          disabled={!!draft || busy}
+          onClick={() => {
+            setDate(nextDay);
+            setError("");
+          }}
+        >
+          Se afvist tid fra {nextDay.split("-").reverse().join(".")}
+        </button>
+      )}
+      {canWrite && rejectedDay.isError && (
+        <button type="button" className={button} onClick={() => void rejectedDay.refetch()}>
+          Hent afviste datoer igen
+        </button>
+      )}
       <label className="block">
         Dato for arbejdet
         <input
@@ -201,7 +266,18 @@ export function WorkOrderTimePanel({
         </p>
       )}
       {time.isSuccess && latest && (
-        <p>{latest.work_order_time_approvals ? "Godkendt" : "Afventer godkendelse"}</p>
+        <>
+          {latest.break_minutes > 0 && <p>Fratrukket pause på {latest.break_minutes} min.</p>}
+          {latest.work_order_time_rejections ? (
+            <p className="rounded-lg border p-3 [overflow-wrap:anywhere]">
+              <strong>Afvist · Ret registreret tid</strong>
+              <br />
+              {latest.work_order_time_rejections.reason}
+            </p>
+          ) : (
+            <p>{latest.work_order_time_approvals ? "Godkendt" : "Afventer godkendelse"}</p>
+          )}
+        </>
       )}
       {!draft && canWrite && time.isSuccess && (
         <button
@@ -209,7 +285,8 @@ export function WorkOrderTimePanel({
           className={button}
           onClick={() => {
             setDraft({
-              minutes: latest?.minutes.toString() ?? "",
+              minutes: latest ? String(latest.minutes + latest.break_minutes) : "",
+              pause: latest?.break_minutes ? String(latest.break_minutes) : "",
               reason: "",
               base: latest?.version ?? 0,
             });
@@ -228,7 +305,7 @@ export function WorkOrderTimePanel({
         >
           <fieldset className="space-y-2" disabled={busy || !canWrite}>
             <label className="block">
-              Arbejdstid i minutter
+              Arbejdstid i minutter inkl. pause
               <input
                 className={control}
                 inputMode="numeric"
@@ -239,6 +316,26 @@ export function WorkOrderTimePanel({
                 onChange={(event) => setDraft({ ...draft, minutes: event.target.value })}
               />
             </label>
+            <label className="block">
+              Pause i minutter
+              <input
+                className={control}
+                inputMode="numeric"
+                readOnly={!!pending}
+                maxLength={4}
+                placeholder="0"
+                value={draft.pause}
+                onChange={(event) => setDraft({ ...draft, pause: event.target.value })}
+              />
+            </label>
+            {/^\d{1,4}$/.test(draft.minutes) &&
+              /^\d{0,4}$/.test(draft.pause) &&
+              Number(draft.minutes) <= 1440 &&
+              Number(draft.minutes) >= Number(draft.pause) && (
+                <p role="status">
+                  Efter pause · {Number(draft.minutes) - Number(draft.pause)} min.
+                </p>
+              )}
             {!!draft.base && (
               <label className="block">
                 Årsag til rettelse
@@ -283,6 +380,10 @@ export function WorkOrderTimePanel({
             {time.data.slice(1).map((row) => (
               <li key={row.id}>
                 Version {row.version} · {row.minutes} min.
+                {row.break_minutes > 0 && <p>Pause {row.break_minutes} min.</p>}
+                {row.work_order_time_rejections && (
+                  <p>Afvist · {row.work_order_time_rejections.reason}</p>
+                )}
                 {row.work_order_time_approvals && <p>Godkendt</p>}
                 {row.reason && <p>{row.reason}</p>}
               </li>
