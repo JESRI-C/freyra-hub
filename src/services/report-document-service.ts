@@ -368,7 +368,13 @@ export async function loadReviewedReportObservations(projectId: string, organiza
 
   return rows.flatMap((row) => {
     const review = row.watercourse_observation_reviews;
-    if (!review?.approved_at) return [];
+    if (
+      !review?.approved_at ||
+      !Number.isFinite(Date.parse(review.approved_at)) ||
+      !review.approved_by?.trim() ||
+      !row.source_ids.length
+    )
+      return [];
     const line = row.watercourse_versions;
     const segment = line?.segments.find(({ id }) => id === row.segment_id);
     if (

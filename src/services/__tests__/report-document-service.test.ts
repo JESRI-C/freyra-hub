@@ -78,8 +78,22 @@ describe("report persistence", () => {
           paired,
           { ...row, id: "obs-3", comparison: null },
           { ...row, id: "obs-4", watercourse_observation_reviews: null },
+          { ...row, id: "obs-5", source_ids: [] },
+          {
+            ...row,
+            id: "obs-6",
+            watercourse_observation_reviews: { approved_at: "invalid", approved_by: "leader" },
+          },
+          {
+            ...row,
+            id: "obs-7",
+            watercourse_observation_reviews: {
+              approved_at: "2026-12-12T10:00:00Z",
+              approved_by: "",
+            },
+          },
         ],
-        count: 4,
+        count: 7,
         error: null,
       }),
     };

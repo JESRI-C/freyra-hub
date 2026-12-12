@@ -3,9 +3,13 @@ import type { ReportImage } from "@/services/report-assets";
 import { WorkflowReportSnapshotSchema } from "./workflow-report";
 import { checkWorkOrderExport, generateReportFile, zipFiles } from "./report-export";
 export async function buildWorkflowReportPackage(
-  revision: ReportRevision,
+  selectedRevision: ReportRevision,
   images: ReportImage[] = [],
+  signal?: AbortSignal,
 ) {
+  signal?.throwIfAborted();
+  const revision = structuredClone(selectedRevision);
+  checkWorkOrderExport(revision);
   const snapshot = WorkflowReportSnapshotSchema.parse(revision.content.workflowSnapshot);
   return buildReportPackage(
     revision,
@@ -16,6 +20,8 @@ export async function buildWorkflowReportPackage(
       "Originalreferencer og kontrolsummer er ikke en kopi af originalfilerne eller en fuld backup.\n" +
       "PDF-illustrationer er visningskopier. Baseline og metodeplan følger inputversionerne.\n" +
       "Review gælder præcis de angivne input og dokumentation; ingen natureffekt er automatisk godkendt.\n",
+    {},
+    signal,
   );
 }
 
@@ -31,7 +37,9 @@ const originalExtensions: Record<string, string> = {
 export async function buildWorkOrderReportPackage(
   selectedRevision: ReportRevision,
   signOriginal?: (id: string) => Promise<{ url: string; sha256: string }>,
+  signal?: AbortSignal,
 ) {
+  signal?.throwIfAborted();
   // Freeze the selected report before validation and any asynchronous file downloads.
   const revision = structuredClone(selectedRevision);
   checkWorkOrderExport(revision);
@@ -46,11 +54,13 @@ export async function buildWorkOrderReportPackage(
     let remaining = originalByteLimit;
     const seen = new Set<string>();
     for (const source of revision.content.sources) {
+      signal?.throwIfAborted();
       const match = /^task-original:([a-f0-9-]{36})$/i.exec(source.id);
       if (!match || !source.checksum || seen.has(source.id))
         throw new Error("Rapportens originalreferencer kunne ikke verificeres.");
       seen.add(source.id);
       const signed = await signOriginal(match[1]);
+      signal?.throwIfAborted();
       if (signed.sha256 !== source.checksum)
         throw new Error("Originalens kontrolsum afviger fra den gemte rapport.");
       const response = await fetch(signed.url, {
@@ -58,8 +68,9 @@ export async function buildWorkOrderReportPackage(
         referrerPolicy: "no-referrer",
         cache: "no-store",
         redirect: "error",
-        signal: AbortSignal.timeout(30000),
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30000)]) : AbortSignal.timeout(30000),
       }).catch(() => {
+        signal?.throwIfAborted();
         throw new Error("En originalfil kunne ikke hentes.");
       });
       if (!response.ok || !response.body) throw new Error("En originalfil kunne ikke hentes.");
@@ -69,6 +80,7 @@ export async function buildWorkOrderReportPackage(
       try {
         for (;;) {
           const { done, value } = await reader.read();
+          signal?.throwIfAborted();
           if (done) break;
           size += value.length;
           if (size > remaining) throw new Error("Originalerne overskrider ZIP-grænsen på 25 MiB.");
@@ -86,6 +98,7 @@ export async function buildWorkOrderReportPackage(
       }
       if ((await sha256(bytes)) !== source.checksum)
         throw new Error("Originalfilen matcher ikke rapportens kontrolsum.");
+      signal?.throwIfAborted();
       remaining -= size;
       const mime = response.headers.get("content-type")?.split(";")[0].trim() ?? "";
       const extension = originalExtensions[mime] ?? "original";
@@ -106,6 +119,7 @@ export async function buildWorkOrderReportPackage(
         ? `${source.label}. ${source.description}\nUdførelseskilde: ${approval.executionRevisionId}\n`
         : ""),
     originals,
+    signal,
   );
 }
 
@@ -121,8 +135,11 @@ async function buildReportPackage(
   >,
   readme: string,
   originals: Record<string, Uint8Array> = {},
+  signal?: AbortSignal,
 ) {
+  signal?.throwIfAborted();
   const pdf = await generateReportFile(revision, "pdf", images);
+  signal?.throwIfAborted();
   const encoder = new TextEncoder();
   const files: Record<string, Uint8Array> = {
     "rapport.pdf": pdf.bytes,
@@ -134,6 +151,7 @@ async function buildReportPackage(
   };
   const manifest = [];
   for (const [name, bytes] of Object.entries(files)) {
+    signal?.throwIfAborted();
     manifest.push({
       name,
       bytes: bytes.length,
@@ -153,6 +171,7 @@ async function buildReportPackage(
       2,
     ),
   );
+  signal?.throwIfAborted();
   return zipFiles(files);
 }
 

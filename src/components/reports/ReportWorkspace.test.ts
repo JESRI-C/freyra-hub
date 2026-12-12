@@ -588,7 +588,12 @@ describe("real report editor draft hydration", () => {
       const button = [...host.querySelectorAll("button")].find((b) => b.textContent === format)!;
       expect(button.disabled).toBe(false);
       await act(async () => button.click());
-      expect(downloadReportFile).toHaveBeenLastCalledWith(revision, format.toLowerCase(), images);
+      expect(downloadReportFile).toHaveBeenLastCalledWith(
+        revision,
+        format.toLowerCase(),
+        images,
+        expect.any(AbortSignal),
+      );
     }
     expect(buildReportImages).toHaveBeenCalledExactlyOnceWith(revision);
   });
@@ -754,5 +759,49 @@ describe("real report editor draft hydration", () => {
     state.search = { report: "report-a", version: 2 };
     await render("builder");
     expect(firstSection()).toBe("Konklusion og anbefalinger");
+  });
+});
+
+describe("late report images", () => {
+  it.each(["report", "account", "return"])("cancels a PDF on %s switch", async (change) => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const original = state.auth.user;
+    const a: ReportRevision = {
+      id: "a1",
+      report_id: "a",
+      version: 1,
+      status: "draft",
+      created_at: "2026-12-12T10:00:00Z",
+      created_by: original.id,
+      content: newReportContent("A", "Test", "Bred", "Leder"),
+    };
+    host = document.createElement("div");
+    root = createRoot(host);
+    const select = async (r: ReportRevision) => {
+      state.revisions = [r];
+      state.search = { report: r.report_id, version: 1 };
+      await render("preview");
+    };
+    let finish!: () => void;
+    vi.mocked(buildReportImages).mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = () => resolve([]);
+      }),
+    );
+    vi.mocked(downloadReportFile).mockClear();
+    try {
+      await select(a);
+      const pdf = [...host.querySelectorAll("button")].find((b) => b.textContent === "PDF")!;
+      await act(async () => pdf.click());
+      if (change === "account") state.auth.user = { id: "another" };
+      await select(change === "account" ? a : { ...a, id: "b1", report_id: "b" });
+      if (change === "return") await select(a);
+      await act(async () => finish());
+      expect(downloadReportFile).not.toHaveBeenCalled();
+    } finally {
+      state.auth.user = original;
+      await act(async () => root.unmount());
+      vi.unstubAllGlobals();
+    }
   });
 });

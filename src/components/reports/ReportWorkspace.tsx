@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useEffect, useRef, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
 import { generateEvidenceReportDraft } from "@/lib/report-draft.functions";
 import { getProjectWorkOrderEvidenceOriginal } from "@/lib/work-order-evidence.functions";
@@ -55,7 +55,7 @@ type Mode = "list" | "new" | "builder" | "preview" | "readiness" | "approval" | 
 const button = "rounded-lg border bg-card px-3 py-2 text-sm disabled:opacity-40";
 const field = "w-full rounded-lg border bg-background px-3 py-2 text-sm";
 export function ReportWorkspace({ mode }: { mode: Mode }) {
-  const { currentOrg, currentProject } = useAuth();
+  const { currentOrg, currentProject, user } = useAuth();
   const search = useRouterState({ select: (s) => s.location.search }) as {
     report?: string;
     version?: number;
@@ -63,7 +63,7 @@ export function ReportWorkspace({ mode }: { mode: Mode }) {
   };
   return (
     <ScopedReportWorkspace
-      key={`${currentOrg?.id}:${currentProject?.id}:${search.report}:${search.version}:${search.template}:${mode}`}
+      key={`${user?.id}:${currentOrg?.id}:${currentProject?.id}:${search.report}:${search.version}:${search.template}:${mode}`}
       mode={mode}
     />
   );
@@ -117,6 +117,15 @@ function ScopedReportWorkspace({ mode }: { mode: Mode }) {
   const [reviewReason, setReviewReason] = useState("");
   const [correctionSectionId, setCorrectionSectionId] = useState("");
   const [sourceFilter, setSourceFilter] = useState("");
+  // Tie the request to this mount and saved revision, even on A -> B -> A.
+  const scope = useRef<AbortController | null>(null);
+  useLayoutEffect(() => {
+    const controller = new AbortController();
+    scope.current = controller;
+    setImages([]);
+    setAssetRevisionId(null);
+    return () => controller.abort();
+  }, [revision?.id]);
   const [images, setImages] = useState<ReportImage[]>([]);
   const [assetRevisionId, setAssetRevisionId] = useState<string | null>(null);
   const [imageUrls, setImageUrls] = useState<string[]>([]);
@@ -131,6 +140,18 @@ function ScopedReportWorkspace({ mode }: { mode: Mode }) {
   }, [images]);
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
+  async function checkedRevision(selected: ReportRevision, signal: AbortSignal) {
+    const saved = structuredClone(selected);
+    if (saved.content.workOrderApproval) {
+      if (!orgId || !projectId || !user?.id) throw Error("Projektadgang mangler.");
+      const { verifyJobReport } = await import("@/services/verify-job-report");
+      signal.throwIfAborted();
+      const result = await verifyJobReport(saved, user.id, orgId, projectId);
+      signal.throwIfAborted();
+      setMessage(`Aflevering ${saved.content.workOrderApproval.submissionVersion} godkendt af ${result.reviewer} den ${new Date(result.reviewedAt).toLocaleString("da-DK")}. ${result.originalCount} originaler stemmer med kilderegisteret.`);
+    }
+    return saved;
+  }
   const draftSeed = useRef<string | null>(null);
   useEffect(() => {
     const seed =
@@ -163,20 +184,28 @@ function ScopedReportWorkspace({ mode }: { mode: Mode }) {
   async function reportImagesFor(saved: ReportRevision) {
     if (saved.content.workOrderApproval) return [];
     if (assetRevisionId === saved.id) return images;
+    const signal = scope.current!.signal;
+    signal.throwIfAborted();
     const next = await buildReportImages(saved);
+    signal.throwIfAborted();
     setImages(next);
     setAssetRevisionId(saved.id);
     return next;
   }
 
-  async function downloadPackage(saved: ReportRevision, includeOriginals = false) {
+  async function downloadPackage(selected: ReportRevision, includeOriginals = false) {
+    const signal = scope.current!.signal;
+    const saved = await checkedRevision(selected, signal);
+    signal.throwIfAborted();
     const approval = saved.content.workOrderApproval;
     const { buildWorkflowReportPackage, buildWorkOrderReportPackage } =
       await import("@/lib/workflow-report-package");
+    signal.throwIfAborted();
     const signOriginal =
       includeOriginals && approval && orgId && projectId && user?.id
-        ? (id: string) =>
-            signEvidenceOriginal({
+        ? async (id: string) => {
+            signal.throwIfAborted();
+            const signed = await signEvidenceOriginal({
               data: {
                 id,
                 actionId: approval.actionId,
@@ -184,12 +213,16 @@ function ScopedReportWorkspace({ mode }: { mode: Mode }) {
                 organizationId: orgId,
                 expectedActorId: user.id,
               },
-            })
+            });
+            signal.throwIfAborted();
+            return signed;
+          }
         : undefined;
     if (includeOriginals && !signOriginal) throw new Error("Originalfilerne kræver projektadgang.");
     const bytes = approval
-      ? await buildWorkOrderReportPackage(saved, signOriginal)
-      : await buildWorkflowReportPackage(saved, await reportImagesFor(saved));
+      ? await buildWorkOrderReportPackage(saved, signOriginal, signal)
+      : await buildWorkflowReportPackage(saved, await reportImagesFor(saved), signal);
+    signal.throwIfAborted();
     const url = URL.createObjectURL(new Blob([bytes.slice().buffer], { type: "application/zip" }));
     const anchor = document.createElement("a");
     anchor.href = url;
@@ -206,6 +239,7 @@ function ScopedReportWorkspace({ mode }: { mode: Mode }) {
     try {
       await action();
     } catch (err) {
+      if (err instanceof DOMException && err.name === "AbortError") return;
       setError(err instanceof Error ? err.message : "Handlingen mislykkedes.");
     } finally {
       setBusy(false);
@@ -1043,6 +1077,10 @@ function ScopedReportWorkspace({ mode }: { mode: Mode }) {
       {mode === "preview" && revision?.content.workOrderApproval && projectId && (
         <Card className="space-y-3 p-5">
           <h2 className="font-semibold">Aflevering og opfølgning</h2>
+          <button className={button} disabled={busy}
+            onClick={() => void run(async () => { await checkedRevision(revision, scope.current!.signal); })}>
+            Kontrollér godkender og originaler
+          </button>
           <Link
             className={button + " inline-flex min-h-11 items-center"}
             to="/app/projects/$slug"
@@ -1137,9 +1175,13 @@ function ScopedReportWorkspace({ mode }: { mode: Mode }) {
                 disabled={busy || changed}
                 onClick={() =>
                   void run(async () => {
+                    const signal = scope.current!.signal;
+                    const saved = await checkedRevision(revision, signal);
+                    signal.throwIfAborted();
                     const assets =
-                      format === "pdf" || format === "docx" ? await reportImagesFor(revision) : [];
-                    const file = await downloadReportFile(revision, format, assets);
+                      format === "pdf" || format === "docx" ? await reportImagesFor(saved) : [];
+                    signal.throwIfAborted();
+                    const file = await downloadReportFile(saved, format, assets, signal);
                     setMessage(
                       `Fil genereret og download startet: ${file.filename}. SHA-256: ${file.checksum}`,
                     );

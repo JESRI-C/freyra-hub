@@ -5,6 +5,8 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, afterEach, describe, it, expect, vi } from "vitest";
 const mocks = vi.hoisted(() => ({
   job: null as unknown,
+  upload: null as unknown,
+  receipt: null as unknown,
   preview: null as unknown,
   signed: vi.fn(),
   eq: vi.fn(),
@@ -19,7 +21,7 @@ vi.mock("@/lib/supabase/client", () => ({
           return q;
         },
         maybeSingle: async () => ({
-          data: table === "field_photo_previews" ? mocks.preview : mocks.job,
+          data: table === "field_photo_uploads" ? mocks.upload : table === "field_photo_receipts" ? mocks.receipt : table === "field_photo_previews" ? mocks.preview : mocks.job,
           error: null,
         }),
       };
@@ -29,7 +31,7 @@ vi.mock("@/lib/supabase/client", () => ({
   },
 }));
 import { FieldPhotoPreviewPanel } from "../FieldPhotoPreviewPanel";
-import { projectId, uploadId, actorId, received } from "@/services/__tests__/field-photo-fixture";
+import { projectId, uploadId, actorId, received, verified } from "@/services/__tests__/field-photo-fixture";
 import { fieldPhotoPreviewPath } from "@/lib/field-photo-preview";
 const job = {
   upload_id: uploadId,
@@ -47,7 +49,7 @@ const preview = {
   upload_id: uploadId,
   project_id: projectId,
   recipe: "preview-jpeg1536-v1",
-  source_sha256: "a".repeat(64),
+  source_sha256: verified.sha256,
   sha256: "b".repeat(64),
   size_bytes: 24,
   width: 3,
@@ -80,6 +82,8 @@ beforeEach(() => {
   root = createRoot(host);
   cache = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
   mocks.job = job;
+  mocks.upload = received;
+  mocks.receipt = verified;
   mocks.preview = null;
   mocks.signed.mockReset().mockResolvedValue({
     data: { signedUrl: "https://synthetic.invalid/private.jpg?token=short-lived" },
@@ -94,6 +98,21 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 describe("private field photo preview", () => {
+  it.each(["withdrawn", "wrong hash", "old receipt", "blocked", "no receipt"])("hides %s on revalidation", async (change) => {
+    mocks.preview = preview;
+    await open();
+    expect(host.querySelector("img")).not.toBeNull();
+    if (change === "withdrawn") mocks.upload = null;
+    if (change === "wrong hash") mocks.preview = {...preview,source_sha256:"d".repeat(64)};
+    if (change === "old receipt") mocks.receipt = {...verified, object_version:"prior"};
+    if (change === "blocked") mocks.job = {...job,state:"blocked"};
+    if (change === "no receipt") mocks.receipt = null;
+    await act(async () => {await cache.invalidateQueries();});
+    await act(async () => {await new Promise(r=>setTimeout(r,20));});
+    expect(host.querySelector("img")).toBeNull();
+    expect(host.querySelector('[role="alert"]')).not.toBeNull();
+    expect(mocks.signed).toHaveBeenCalledTimes(1);
+  });
   it("displays a pending job without loading the original as a fallback", async () => {
     await open();
     expect(host.textContent).toContain("afventer baggrundsbehandling");

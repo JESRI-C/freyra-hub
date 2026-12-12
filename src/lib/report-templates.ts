@@ -9,6 +9,8 @@ export const REPORT_TEMPLATE_IDS = [
   "planting_restoration",
   "project_status",
   "map_photo_documentation",
+  "lowland",
+  "completed_work",
 ] as const;
 export type ReportTemplateId = (typeof REPORT_TEMPLATE_IDS)[number];
 
@@ -29,6 +31,42 @@ export interface ReportTemplate {
 // Keep section-1 (summary), section-4 (observations) and section-10
 // (limitations) compatible with the existing evidence/AI import actions.
 export const REPORT_TEMPLATES: readonly ReportTemplate[] = [
+  {
+    id: "lowland",
+    label: "Lavbund og vådområder",
+    description: "Dokumentér arealer, vandstand, fosfor og beregnede klimaeffekter.",
+    scope: "Lavbundsprojektets afgrænsning, forudsætninger og opfølgning",
+    title: "Lavbund, vandstand og klima",
+    headings: [
+      "Konklusion og anbefalinger",
+      "Projektgrænse og delarealer i ha",
+      "Referenceperiode, målepunkter og datakilder",
+      "Observationer af jordbund og vandstand",
+      "Hydrologi og afvanding",
+      "Klimaestimat i ton CO₂e pr. år, metode og faktorversion",
+      "Fosfor, kvælstof og usikkerheder",
+      "Scenarier før og efter indsatsen",
+      "Opfølgning og ansvar",
+      "Begrænsninger",
+      "Kort, fotopunkter og beregningsbilag",
+    ],
+    limitations: "Angiv målinger og beregnede effekter hver for sig. Et estimat dokumenterer ikke en udstedt klimakredit. Angiv manglende areal, faktor eller periode som ukendt.",
+  },
+  {
+    id: "completed_work",
+    label: "Udført arbejde",
+    description: "Saml arbejdets omfang, afvigelser, afleveringer og dokumentation.",
+    scope: "Udførelse, kontrol og opfølgning på aftalt arbejde",
+    title: "Dokumentation af udført arbejde",
+    headings: [
+      "Konklusion og opfølgning", "Arbejdsområde og delstrækning",
+      "Opgave, aftale og planversion", "Feltregistreringer og tidspunkter",
+      "Udført mængde, enhed og metode", "Afvigelser og mangler",
+      "Rettelser og tidligere afleveringer", "Godkender, dato og afleveringsversion",
+      "Åbne punkter og ansvar", "Begrænsninger", "Fotolog og originalhenvisninger",
+    ],
+    limitations: "Hent den godkendte aflevering fra jobbet. Dette resumé godkender hverken udførelse, arbejdstid, fakturering eller naturvirkning.",
+  },
   {
     id: "watercourse",
     label: "Vandløb og beplantning",
