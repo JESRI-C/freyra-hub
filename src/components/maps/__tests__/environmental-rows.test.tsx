@@ -219,7 +219,7 @@ describe("K03 · Prøvepark Nord", () => {
         ],
       },
     ]) {
-      const payload = { ...(source.payload as object), ...patch };
+      const payload: unknown = { ...(source.payload as object), ...patch };
       expect(
         await get({ ...source, payload: payload as PublicBaselineSource["payload"] }),
       ).toBeNull();
