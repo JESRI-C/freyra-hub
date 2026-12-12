@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import { Check, ChevronDown, CircleAlert, FileSearch, Undo2 } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { saveApprovedWorkOrderReport } from "@/services/report-document-service";
@@ -15,17 +16,24 @@ import { WorkOrderRequestError, type WorkOrderScope } from "@/lib/work-order-acc
 import type {
   ApprovedFollowUpBasis,
   WorkOrderReviewAction,
-  WorkOrderReviewContext,
   WorkOrderCorrectionNote,
 } from "@/lib/work-order-review";
 import { useWorkOrderEditorLock } from "./useWorkOrderEditorLock";
 
-const button = "min-h-11 rounded-xl border px-4 py-2 text-sm font-medium disabled:opacity-50";
+const button =
+  "inline-flex min-h-11 items-center justify-center gap-2 rounded-xl border px-4 py-2 text-sm font-medium enabled:hover:border-primary disabled:opacity-50";
+const primary = button + " border-primary bg-primary text-primary-foreground hover:bg-primary/90";
 const actionLabels = {
   submit: "Aflevér til gennemgang",
   approve: "Godkend denne aflevering",
   return: "Returnér med mangler",
   reopen: "Genåbn til rettelse",
+};
+const decisionHelp = {
+  submit: "Beskriv, hvad du afleverer, så den næste kan kontrollere arbejdet.",
+  approve: "Beskriv, hvad du har kontrolleret. Den godkendte version kan bruges i rapporten.",
+  return: "Beskriv, hvad der mangler, hvor det mangler, og hvad medarbejderen skal rette.",
+  reopen: "Forklar, hvorfor arbejdet skal rettes. Den tidligere aflevering bliver i historikken.",
 };
 type Draft = {
   action: WorkOrderReviewAction;
@@ -83,6 +91,10 @@ export function WorkOrderReviewControls({
   const [draft, setDraft] = useState<Draft | null>(null),
     [busy, setBusy] = useState(false),
     [uncertain, setUncertain] = useState(false);
+  const reasonHelpId = useId();
+  const decisionId = useId();
+  const reviewing = draft?.action === "approve" || draft?.action === "return";
+  const missing = draft ? Math.max(0, (reviewing ? 10 : 1) - draft.reason.trim().length) : 0;
   const [error, setError] = useState(""),
     [notice, setNotice] = useState("");
   const attempt = useRef<{ signature: string; requestId: string } | undefined>(undefined),
@@ -120,6 +132,7 @@ export function WorkOrderReviewControls({
     c.project_id === scope.projectId &&
     c.organization_id === scope.organizationId;
   const phase = authorized ? c?.state?.status : undefined;
+  const canDecide = allowReview && c?.can_review && !c.self_review && phase === "submitted";
   const returnedReview =
     phase === "reopened" && c?.state?.submission_version_id
       ? c.recent_reviews.find(
@@ -173,7 +186,11 @@ export function WorkOrderReviewControls({
   function submissionLink(version: number, inspectId?: string) {
     return (
       <Link
-        className="inline-flex min-h-11 items-center text-sm font-medium text-primary underline underline-offset-2"
+        className={
+          inspectId && canDecide
+            ? primary + " w-full sm:w-auto"
+            : "inline-flex min-h-11 items-center gap-2 text-sm font-medium text-primary underline underline-offset-2"
+        }
         to="/app/projects/$slug"
         params={{ slug: scope.projectId }}
         search={(previous: Record<string, unknown>) => ({
@@ -199,6 +216,7 @@ export function WorkOrderReviewControls({
           }
         }}
       >
+        {inspectId && <FileSearch aria-hidden="true" className="size-4 shrink-0" />}
         Se afleveringsversion {version}
       </Link>
     );
@@ -208,7 +226,7 @@ export function WorkOrderReviewControls({
     if (report?.content.workOrderApproval?.reviewId === reviewId) {
       return (
         <Link
-          className={button + " inline-flex items-center"}
+          className={primary}
           to="/app/reports/preview"
           search={{ report: report.report_id, version: report.version }}
         >
@@ -219,7 +237,7 @@ export function WorkOrderReviewControls({
     return (
       <button
         type="button"
-        className={button}
+        className={currentApproval?.id === reviewId ? primary : button}
         disabled={locked || disabledByParent || query.isFetching}
         onClick={() => void openReport(reviewId, submissionId)}
       >
@@ -234,11 +252,7 @@ export function WorkOrderReviewControls({
         ? !readOnly && c.can_submit
         : action === "reopen"
           ? !readOnly && c.can_reopen
-          : allowReview &&
-            c.can_review &&
-            phase === "submitted" &&
-            !c.state?.blocked &&
-            (action !== "approve" || c.packet_current);
+          : canDecide && !c.state?.blocked && (action !== "approve" || c.packet_current);
     if (!permitted) return;
     const refs =
       action === "reopen"
@@ -304,9 +318,14 @@ export function WorkOrderReviewControls({
     try {
       await mutate({ data: { ...parsed.data, requestId: attempt.current.requestId } });
       if (!alive.current) return;
-      setNotice(
-        `${actionLabels[draft.action]}: afleveringsversion ${draft.packetVersion} er registreret. Tidligere versioner er bevaret.`,
-      );
+      const version = draft.packetVersion;
+      const receipt = {
+        submit: `Version ${version} er sendt til gennemgang.`,
+        approve: `Du har godkendt version ${version}.`,
+        return: `Du har returneret version ${version} med din begrundelse.`,
+        reopen: `Opgaven er genåbnet til rettelse. Version ${version} er gemt i historikken.`,
+      };
+      setNotice(receipt[draft.action]);
       setDraft(null);
       setUncertain(false);
       attempt.current = undefined;
@@ -316,6 +335,7 @@ export function WorkOrderReviewControls({
         cache.invalidateQueries({ queryKey: ["work-order-log", actorId, scope] }),
         cache.invalidateQueries({ queryKey: ["field-job-schedule", actorId] }),
         cache.invalidateQueries({ queryKey: ["field-job-actions", actorId] }),
+        cache.invalidateQueries({ queryKey: ["my-work-orders", actorId] }),
         cache.invalidateQueries({ queryKey: ["audit", scope.projectId] }),
       ]);
     } catch (failure) {
@@ -336,36 +356,68 @@ export function WorkOrderReviewControls({
   return (
     <section
       aria-label="Aflevering og faglig gennemgang"
-      className="space-y-3 rounded-xl border p-4"
+      className="min-w-0 space-y-3 rounded-2xl border bg-card p-4 [overflow-wrap:anywhere] sm:p-5"
     >
-      <h3 className="font-semibold">Aflevering og faglig gennemgang</h3>
-      <p className="text-sm leading-6">
-        Gennemgangen gælder den registrerede udførelse og dokumentationen i én bestemt
-        afleveringsversion. Naturens effekt vurderes særskilt.
-      </p>
+      <header className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-lg font-semibold">Aflevering og faglig gennemgang</h3>
+        {authorized && (
+          <p className="rounded-xl bg-secondary px-3 py-1 text-sm font-medium text-secondary-foreground">
+            Status: {phase ? workOrderStatusLabels[phase] : "Ikke fastlagt"}
+            {c?.packet && ` · afleveringsversion ${c.packet.version}`}
+          </p>
+        )}
+      </header>
       {query.isPending && <p role="status">Henter afleveringsstatus…</p>}
       {(query.error || error) && <p role="alert">{query.error?.message || error}</p>}
-      {notice && <p role="status">{notice}</p>}
+      {notice && (
+        <p role="status" className="flex items-start gap-2 text-sm font-medium text-primary">
+          <Check aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+          {notice}
+        </p>
+      )}
       {busy && !draft && <p role="status">Klargør rapportkladden…</p>}
       {authorized && (
         <>
-          <p className="text-sm font-medium">
-            Status: {phase ? workOrderStatusLabels[phase] : "Ikke fastlagt"}
-            {c?.packet ? ` · afleveringsversion ${c.packet.version}` : ""}
-          </p>
+          {canDecide && !draft && !c?.state?.blocked && (
+            <p className="text-sm leading-6">
+              Sammenhold det udførte arbejde med dokumentationen i denne version. Effekten på
+              naturen vurderes særskilt.
+            </p>
+          )}
+          {c?.state?.reason &&
+            ["submitted", "approved", "returned", "reopened"].includes(phase ?? "") && (
+              <p className="whitespace-pre-wrap rounded-r-lg border-l-2 border-primary/50 bg-muted/60 px-3 py-2 text-sm leading-6">
+                {phase === "submitted" ? (
+                  <>
+                    <span className="block font-medium">Fra den, der afleverede</span>
+                    {c.state.reason}
+                  </>
+                ) : (
+                  <>
+                    {phase === "returned" && (
+                      <span className="block font-medium">Det skal rettes</span>
+                    )}
+                    <span className="block">Begrundelse: {c.state.reason}</span>
+                  </>
+                )}
+              </p>
+            )}
           {c?.packet &&
             !locked &&
             !disabledByParent &&
             submissionLink(c.packet.version, phase === "submitted" ? c.packet.id : undefined)}
-          {c?.state?.reason &&
-            ["submitted", "approved", "returned", "reopened"].includes(phase ?? "") && (
-              <p className="whitespace-pre-wrap text-sm">Begrundelse: {c.state.reason}</p>
-            )}
           {c?.packet_current === false && (
-            <p className="text-sm">
-              Det aktuelle grundlag afviger fra afleveringen eller opfylder ikke længere kontrollen.
-              Den gemte version og dens eventuelle godkendelse er bevaret. Genåbn og aflevér en ny
-              version, hvis de nye oplysninger skal omfattes.
+            <p className="flex items-start gap-2 rounded-lg border border-warning/60 bg-warning/10 p-3 text-sm">
+              <CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
+              {canDecide && !c?.state?.blocked ? (
+                "Grundlaget har ændret sig eller består ikke længere kontrollen. Du kan returnere versionen med en begrundelse. Godkendelse er spærret."
+              ) : (
+                <>
+                  Det aktuelle grundlag afviger fra afleveringen eller opfylder ikke længere
+                  kontrollen. Den gemte version og dens eventuelle godkendelse er bevaret. Genåbn og
+                  aflevér en ny version, hvis de nye oplysninger skal omfattes.
+                </>
+              )}
             </p>
           )}
           {c?.self_review && phase === "submitted" && (
@@ -431,39 +483,41 @@ export function WorkOrderReviewControls({
             </p>
           )}
           {!draft && (
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap gap-2 empty:hidden">
               {!readOnly && c?.can_submit && (
                 <button
-                  className={button}
+                  className={primary}
                   disabled={disabledByParent || query.isFetching}
                   onClick={() => start("submit")}
                 >
                   {actionLabels.submit}
                 </button>
               )}
-              {allowReview && c?.can_review && phase === "submitted" && (
+              {canDecide && (
                 <>
                   <button
-                    className={button}
+                    className={button + " grow"}
                     disabled={
                       disabledByParent || query.isFetching || !c.packet_current || c.state?.blocked
                     }
                     onClick={() => start("approve")}
                   >
+                    <Check aria-hidden="true" className="size-4 shrink-0 text-primary" />
                     {actionLabels.approve}
                   </button>
                   <button
-                    className={button}
+                    className={button + " grow"}
                     disabled={disabledByParent || query.isFetching || c.state?.blocked}
                     onClick={() => start("return")}
                   >
+                    <Undo2 aria-hidden="true" className="size-4 shrink-0" />
                     {actionLabels.return}
                   </button>
                 </>
               )}
               {!readOnly && c?.can_reopen && (
                 <button
-                  className={button}
+                  className={phase === "returned" ? primary : button}
                   disabled={disabledByParent || query.isFetching}
                   onClick={() => start("reopen")}
                 >
@@ -510,84 +564,30 @@ export function WorkOrderReviewControls({
               )}
             </div>
           )}
-          {!!c?.recent_reviews.length && (
-            <div className="space-y-2">
-              <h4 className="font-medium">Seneste faglige gennemgange</h4>
-              <ol className="space-y-2">
-                {c.recent_reviews.map((entry) => (
-                  <li key={entry.state.id} className="rounded-lg border p-3 text-sm">
-                    <p className="font-medium">
-                      {workOrderStatusLabels[entry.state.status]} · afleveringsversion{" "}
-                      {entry.submission_version}
-                    </p>
-                    <p>
-                      {new Date(entry.state.created_at).toLocaleString("da-DK")} · Registreret
-                      reviewer {entry.state.created_by.slice(-8)}
-                    </p>
-                    <p className="whitespace-pre-wrap">{entry.state.reason}</p>
-                    <p>Omfang: Registreret udførelse og vedlagt dokumentation.</p>
-                    {!locked && !disabledByParent && submissionLink(entry.submission_version)}
-                    {onCreateApprovedFollowUp &&
-                      !locked &&
-                      entry.state.status === "approved" &&
-                      entry.state.id !== currentApproval?.id &&
-                      entry.state.submission_version_id &&
-                      entry.state.plan_version_id && (
-                        <button
-                          type="button"
-                          className={button}
-                          disabled={disabledByParent || query.isFetching}
-                          onClick={() =>
-                            onCreateApprovedFollowUp({
-                              id: entry.state.submission_version_id!,
-                              version: entry.submission_version,
-                              plan_version_id: entry.state.plan_version_id!,
-                            })
-                          }
-                        >
-                          Opret opfølgning fra afleveringsversion {entry.submission_version}
-                        </button>
-                      )}
-                    {canCreateReport &&
-                      !draft &&
-                      entry.state.status === "approved" &&
-                      entry.state.id !== currentApproval?.id &&
-                      entry.state.submission_version_id && (
-                        <div className="mt-2">
-                          {reportAction(
-                            entry.state.id,
-                            entry.state.submission_version_id,
-                            entry.submission_version,
-                          )}
-                        </div>
-                      )}
-                  </li>
-                ))}
-              </ol>
-              <p className="text-sm text-muted-foreground">
-                De seneste fem gennemgange vises her. Hele historikken findes i opgavens status og
-                logbog under Arbejdsgrundlag.
-              </p>
-            </div>
-          )}
         </>
       )}
       {draft && (
         <form
+          aria-labelledby={decisionId}
           onSubmit={(e) => {
             e.preventDefault();
             void save();
           }}
           className="space-y-3 border-t pt-3"
         >
-          <p className="font-medium">
+          <h4 className="font-semibold" id={decisionId}>
             {actionLabels[draft.action]} · afleveringsversion {draft.packetVersion}
+          </h4>
+          <p id={reasonHelpId} className="text-sm leading-6">
+            {decisionHelp[draft.action]} {reviewing && "Skriv mindst 10 tegn."}
           </p>
           <label className="block text-sm font-medium">
-            {draft.action === "approve" || draft.action === "return"
+            {reviewing
               ? "Gennemgået omfang, resultat og eventuelle mangler"
               : "Begrundelse for afleveringshandlingen"}
             <textarea
+              autoFocus
+              aria-describedby={reasonHelpId}
               className="mt-1 block min-h-24 w-full rounded-xl border bg-background p-3 text-base"
               value={draft.reason}
               maxLength={2000}
@@ -596,6 +596,10 @@ export function WorkOrderReviewControls({
               onChange={(e) => setDraft({ ...draft, reason: e.target.value })}
             />
           </label>
+          <div className="flex flex-wrap justify-between gap-2 text-sm text-muted-foreground">
+            <span aria-live="polite">{missing > 0 && `Mangler ${missing} tegn`}</span>
+            <span className="tabular-nums">{draft.reason.length} / 2000</span>
+          </div>
           {uncertain && (
             <p role="status">
               Svaret er usikkert. Prøv samme handling igen for at hente kvitteringen uden en dublet.
@@ -603,9 +607,9 @@ export function WorkOrderReviewControls({
           )}
           <div className="flex flex-wrap gap-2">
             <button
-              className={button}
+              className={primary}
               type="submit"
-              disabled={busy || disabledByParent || !authorized}
+              disabled={busy || disabledByParent || !authorized || missing > 0}
             >
               {busy
                 ? "Gemmer…"
@@ -629,6 +633,72 @@ export function WorkOrderReviewControls({
             </button>
           </div>
         </form>
+      )}
+      {authorized && !!c?.recent_reviews.length && (
+        <details className="group space-y-2 border-t pt-2">
+          <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 text-sm font-medium">
+            <span>Seneste faglige gennemgange</span>
+            <span className="ml-auto rounded-full bg-muted px-2 tabular-nums">
+              {c.recent_reviews.length}
+            </span>
+            <ChevronDown aria-hidden="true" className="size-4 shrink-0 group-open:rotate-180" />
+          </summary>
+          <ol className="space-y-2">
+            {c.recent_reviews.map((entry) => (
+              <li key={entry.state.id} className="rounded-lg border p-3 text-sm">
+                <p className="font-medium">
+                  {workOrderStatusLabels[entry.state.status]} · afleveringsversion{" "}
+                  {entry.submission_version}
+                </p>
+                <p>
+                  {new Date(entry.state.created_at).toLocaleString("da-DK")} · Registreret reviewer{" "}
+                  {entry.state.created_by.slice(-8)}
+                </p>
+                <p className="whitespace-pre-wrap">{entry.state.reason}</p>
+                <p>Omfang: Registreret udførelse og vedlagt dokumentation.</p>
+                {!locked && !disabledByParent && submissionLink(entry.submission_version)}
+                {onCreateApprovedFollowUp &&
+                  !locked &&
+                  entry.state.status === "approved" &&
+                  entry.state.id !== currentApproval?.id &&
+                  entry.state.submission_version_id &&
+                  entry.state.plan_version_id && (
+                    <button
+                      type="button"
+                      className={button}
+                      disabled={disabledByParent || query.isFetching}
+                      onClick={() =>
+                        onCreateApprovedFollowUp({
+                          id: entry.state.submission_version_id!,
+                          version: entry.submission_version,
+                          plan_version_id: entry.state.plan_version_id!,
+                        })
+                      }
+                    >
+                      Opret opfølgning fra afleveringsversion {entry.submission_version}
+                    </button>
+                  )}
+                {canCreateReport &&
+                  !draft &&
+                  entry.state.status === "approved" &&
+                  entry.state.id !== currentApproval?.id &&
+                  entry.state.submission_version_id && (
+                    <div className="mt-2">
+                      {reportAction(
+                        entry.state.id,
+                        entry.state.submission_version_id,
+                        entry.submission_version,
+                      )}
+                    </div>
+                  )}
+              </li>
+            ))}
+          </ol>
+          <p className="text-sm text-muted-foreground">
+            De seneste fem gennemgange vises her. Hele historikken findes i opgavens status og
+            logbog under Arbejdsgrundlag.
+          </p>
+        </details>
       )}
     </section>
   );

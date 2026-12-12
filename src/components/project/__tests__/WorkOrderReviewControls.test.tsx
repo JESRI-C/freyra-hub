@@ -109,6 +109,39 @@ afterEach(async () => {
   host.remove();
 });
 describe("version-bound review on the existing task", () => {
+  it("explains the decision for this version and counts only the trimmed reason", async () => {
+    const context = reviewContext();
+    m.context.mockResolvedValue({
+      ...context,
+      packet: { ...context.packet, version: 2 },
+    });
+    await render();
+    expect(host.querySelector("header p")?.textContent).toBe(
+      "Status: Afleveret · afleveringsversion 2",
+    );
+    expect(host.querySelector("a")?.textContent).toBe("Se afleveringsversion 2");
+    await click("Returnér med mangler");
+    const field = host.querySelector("textarea")!;
+    expect(document.activeElement).toBe(field);
+    expect(document.getElementById(field.getAttribute("aria-describedby")!)?.textContent).toContain(
+      "hvad medarbejderen skal rette",
+    );
+    expect(host.querySelector("form h4")?.textContent).toBe(
+      "Returnér med mangler · afleveringsversion 2",
+    );
+    await fill("  Kort svar   ");
+    expect(host.textContent).toContain("Mangler 1 tegn");
+    expect(button("Gem afleveringshandling")?.disabled).toBe(true);
+    await fill("  Kort svar!   ");
+    expect(button("Gem afleveringshandling")?.disabled).toBe(false);
+    expect(m.mutate).not.toHaveBeenCalled();
+    await click("Fortryd og hent status");
+    await click("Godkend denne aflevering");
+    expect(host.querySelector("form")?.textContent).toContain(
+      "Den godkendte version kan bruges i rapporten.",
+    );
+    expect(host.querySelector("textarea")?.value).toBe("");
+  });
   it("explains the next step on a returned delivery with and without a reopen action", async () => {
     const context = reviewContext();
     m.context.mockResolvedValue({
@@ -119,11 +152,46 @@ describe("version-bound review on the existing task", () => {
     });
     await render();
     expect(host.textContent).toContain("Tilføj foto af afslutningen.");
+    const reason = () =>
+      [...host.querySelectorAll("p span")].find(
+        (node) => node.textContent === "Begrundelse: Tilføj foto af afslutningen.",
+      );
+    expect(reason()).toBeDefined();
     expect(host.textContent).toContain("Genåbn opgaven for at rette manglerne");
 
     await render({ readOnly: true });
+    expect(reason()).toBeDefined();
     expect(host.textContent).toContain("En person med adgang til at genåbne opgaven");
     expect(host.textContent).not.toContain("Genåbn opgaven for at rette manglerne");
+  });
+  it("shows a version-specific decision and history only while the parent allows access", async () => {
+    const context = reviewContext();
+    const approval = {
+      ...context.state,
+      id: id(20),
+      operation: "review",
+      status: "approved",
+      reason: "Risten ses tydeligt på det nye foto.",
+    };
+    m.context.mockResolvedValue({
+      ...context,
+      state: approval,
+      packet: { ...context.packet, version: 2 },
+      recent_reviews: [{ state: approval, submission_version: 2 }],
+    });
+    await render({ canCreateReport: true });
+    expect(host.querySelector("header p")?.textContent).toBe(
+      "Status: Godkendt · afleveringsversion 2",
+    );
+    expect(host.querySelector("summary span")?.textContent).toBe("Seneste faglige gennemgange");
+    expect(host.textContent).toContain(approval.reason);
+    expect(button("Klargør rapportkladde for afleveringsversion 2")).toBeDefined();
+
+    await render({ canCreateReport: true, parentAuthorized: false });
+    expect(host.textContent).not.toContain("Status: Godkendt");
+    expect(host.textContent).not.toContain("Seneste faglige gennemgange");
+    expect(host.textContent).not.toContain(approval.reason);
+    expect(button("Klargør rapportkladde for afleveringsversion 2")).toBeUndefined();
   });
   it("keeps the return reason for the reopened version next to correction shortcuts", async () => {
     const context = reviewContext();
@@ -159,8 +227,8 @@ describe("version-bound review on the existing task", () => {
     await render({ readOnly: true, onOpenCorrection: openCorrection });
     expect(button("Åbn dokumentationen")).toBeUndefined();
   });
-  it("does not let the author or performer review their own material", async () => {
-    m.context.mockResolvedValue({ ...reviewContext(), self_review: true, can_review: false });
+  it.each([false, true])("blocks self-review even when can_review is %s", async (permission) => {
+    m.context.mockResolvedValue({ ...reviewContext(), self_review: true, can_review: permission });
     await render();
     expect(button("Godkend denne aflevering")).toBeUndefined();
     expect(button("Returnér med mangler")).toBeUndefined();
@@ -168,6 +236,11 @@ describe("version-bound review on the existing task", () => {
   });
   it("allows stale material to be returned while blocking approval", async () => {
     cache.setQueryDefaults(["field-job-actions"], { gcTime: Infinity });
+    cache.setQueryDefaults(["my-work-orders"], { gcTime: Infinity });
+    const myJobs = ["my-work-orders", actorId, "active", ""];
+    const otherJobs = ["my-work-orders", id(90), "active", ""];
+    cache.setQueryData(myJobs, {});
+    cache.setQueryData(otherJobs, {});
     const ownKey = [
       "field-job-actions",
       actorId,
@@ -183,10 +256,14 @@ describe("version-bound review on the existing task", () => {
     m.context.mockResolvedValue({ ...reviewContext(), packet_current: false });
     await render();
     expect(button("Godkend denne aflevering")?.disabled).toBe(true);
+    expect(host.textContent).toContain("Godkendelse er spærret.");
     expect(button("Returnér med mangler")?.disabled).toBe(false);
     await click("Returnér med mangler");
     await fill();
     await click("Gem afleveringshandling");
+    expect(host.querySelector('[role="status"]')?.textContent).toBe(
+      "Du har returneret version 1 med din begrundelse.",
+    );
     expect(m.mutate).toHaveBeenCalledWith({
       data: expect.objectContaining({
         ...scope,
@@ -202,6 +279,8 @@ describe("version-bound review on the existing task", () => {
     });
     expect(cache.getQueryState(ownKey)?.isInvalidated).toBe(true);
     expect(cache.getQueryState(otherKey)?.isInvalidated).toBe(false);
+    expect(cache.getQueryState(myJobs)?.isInvalidated).toBe(true);
+    expect(cache.getQueryState(otherJobs)?.isInvalidated).toBe(false);
   });
   it("keeps the exact receipt identity and note after a lost response, even when context refreshes", async () => {
     m.mutate.mockRejectedValueOnce(new Error("Lost response")).mockResolvedValueOnce({});
@@ -215,6 +294,7 @@ describe("version-bound review on the existing task", () => {
     expect(m.editing).toHaveBeenLastCalledWith(true);
     await click("Prøv samme handling igen");
     expect(m.mutate.mock.calls[1][0]).toEqual(first);
+    expect(host.querySelector('[role="status"]')?.textContent).toBe("Du har godkendt version 1.");
     expect(host.querySelector("textarea")).toBeNull();
     expect(m.editing).toHaveBeenLastCalledWith(false);
   });
@@ -322,6 +402,10 @@ it("opens the historical approval after the task has been reopened", async () =>
     content: { workOrderApproval: { reviewId: id(22) } },
   });
   await render({ canCreateReport: true, onCreateApprovedFollowUp: createFollowUp });
+  const history = host.querySelector("details")!;
+  expect(history.open).toBe(false);
+  await act(async () => history.querySelector("summary")!.click());
+  expect(history.open).toBe(true);
   await click("Opret opfølgning fra afleveringsversion 1");
   expect(createFollowUp).toHaveBeenCalledWith({ id: id(23), version: 1, plan_version_id: id(25) });
   const historicalLink = [...host.querySelectorAll("a")].find(

@@ -16,6 +16,47 @@ async function myJob(page: Page, actionId: string) {
   return card;
 }
 
+async function retryPhotoAfterLostReceipt(
+  page: Page,
+  photo: Locator,
+  api: string,
+  expectedHash: string,
+) {
+  const context = page.context();
+  const pattern = `${api}/rest/v1/rpc/finalize_field_photo_upload*`;
+  let lostUploadId: string | undefined;
+  const interrupt = async (route: Route) => {
+    if (route.request().method() !== "POST" || lostUploadId) return route.continue();
+    const response = await route.fetch();
+    // The pre-upload probe can legitimately return P0002. Lose only the
+    // successful response after the real server has received the original.
+    if (!response.ok()) return route.fulfill({ response });
+    lostUploadId = route.request().postDataJSON().p_upload_id;
+    await route.abort("failed");
+  };
+  await context.route(pattern, interrupt);
+  try {
+    await context.setOffline(false);
+    await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(true);
+    await expect.poll(() => lostUploadId, { timeout: 90_000 }).toBeTruthy();
+    const retry = photo.getByRole("button", { name: "Prøv samme registrering igen", exact: true });
+    await expect(retry).toBeVisible();
+    const [download] = await Promise.all([
+      page.waitForEvent("download"),
+      photo.getByRole("button", { name: "Hent original", exact: true }).click(),
+    ]);
+    expect(
+      createHash("sha256")
+        .update(await readFile(await download.path()))
+        .digest("hex"),
+    ).toBe(expectedHash);
+    await retry.click();
+    return lostUploadId;
+  } finally {
+    await context.unroute(pattern, interrupt);
+  }
+}
+
 async function retryUsageAfterLostResponse(
   page: Page,
   table: string,
@@ -166,6 +207,16 @@ test("employee corrects a returned job from the map and a separate manager appro
   await expect(page.getByText(/^Sagen og programfilerne er gemt til feltbrug\./)).toBeVisible({
     timeout: 150_000,
   });
+  // The SPA can enter /felt from an uncontrolled /opgaver document. Its
+  // registration must be active before going offline, even on first use.
+  await page.waitForFunction(async () => {
+    const registration = await navigator.serviceWorker.getRegistration(location.href);
+    return (
+      registration?.active?.state === "activated" &&
+      new URL(registration.scope).pathname === "/felt" &&
+      new URL(registration.active.scriptURL).pathname === "/field-sw.js"
+    );
+  });
   const photos = page.getByRole("region", { name: "Feltfotos på telefonen", exact: true });
   const jobs = page.getByRole("region", { name: "Jobkort på telefonen", exact: true });
   await page.context().setOffline(true);
@@ -212,8 +263,31 @@ test("employee corrects a returned job from the map and a separate manager appro
   expect(offlineCards.error).toBeNull();
   expect(offlinePhotos.data).toHaveLength(0);
   expect(offlineCards.data).toHaveLength(0);
-  await page.context().setOffline(false);
-  await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(true);
+
+  const queue = page.getByRole("region", { name: "Telefonens feltkø", exact: true });
+  const pending = queue.getByRole("heading", { name: /^Telefonens kø · 3 afventer/ });
+  await expect(pending).toBeVisible();
+  const reopened = await page.reload({ waitUntil: "domcontentloaded" });
+  expect(reopened?.fromServiceWorker()).toBe(true);
+  expect(await page.evaluate(() => navigator.onLine)).toBe(false);
+  await expect(pending).toBeVisible();
+  await expect(jobs.getByRole("combobox", { name: /^Opgave/ })).toHaveValue(actionId);
+  await expect(photos.getByRole("radio", { name: /Opgaven:/ })).toBeChecked();
+  const queuedPhoto = queue.getByRole("listitem").filter({ hasText: "syntetisk-arbejdsfoto" });
+  await expect(queuedPhoto).toHaveCount(1);
+  await expect(
+    queuedPhoto.getByRole("button", { name: "Hent original", exact: true }),
+  ).toBeVisible();
+  await selector.selectOption(cardIds[0]);
+  await expect(jobs.getByLabel(/Forhold på stedet.*nødvendigt/)).toHaveValue(
+    "Syntetisk registrering af arbejdsstedets forhold",
+  );
+  await selector.selectOption(cardIds[1]);
+  await expect(jobs.getByLabel(/Antal.*nødvendigt/)).toHaveValue("0");
+  await expect(jobs.getByLabel(/Kontrolleret.*nødvendigt/)).toHaveValue("false");
+  console.info("workflow checkpoint: offline reload restored the job, original and both cards");
+
+  const lostUploadId = await retryPhotoAfterLostReceipt(page, queuedPhoto, data.api.url, sha256);
 
   await expect
     .poll(
@@ -237,6 +311,7 @@ test("employee corrects a returned job from the map and a separate manager appro
     .single();
   if (uploaded.error) throw new Error("Synthetic original identity missing.");
   const uploadId = uploaded.data.id;
+  expect(uploadId).toBe(lostUploadId);
   await expect
     .poll(
       async () => {
@@ -271,6 +346,12 @@ test("employee corrects a returned job from the map and a separate manager appro
   expect(records.data.some((row) => row.values.count === 0 && row.values.checked === false)).toBe(
     true,
   );
+  await expect(queue.getByRole("heading", { name: /^Telefonens kø · 0 afventer/ })).toBeVisible();
+  await expect(queuedPhoto).toBeVisible();
+  await expect(queuedPhoto.getByRole("button", { name: "Hent original", exact: true })).toHaveCount(
+    0,
+  );
+  console.info("workflow checkpoint: lost photo receipt recovered with one verified upload");
 
   let task = await myJob(page, actionId);
   await task
