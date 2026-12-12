@@ -731,8 +731,9 @@ export function MapEditorMap({
   useEffect(() => {
     if (!mapRef.current || !ready) return;
     (async () => {
+      const map = mapRef.current;
       const L = await import("leaflet");
-      const map = mapRef.current!;
+      if (!map || mapRef.current !== map) return;
       if (layersRef.current.base) map.removeLayer(layersRef.current.base);
       const bl = BASE_LAYERS[baseLayer];
       layersRef.current.base = L.tileLayer(bl.url, {
@@ -747,8 +748,9 @@ export function MapEditorMap({
   useEffect(() => {
     if (!mapRef.current || !ready) return;
     (async () => {
+      const map = mapRef.current;
       const L = await import("leaflet");
-      const map = mapRef.current!;
+      if (!map || mapRef.current !== map) return;
       layersRef.current.editHandler?.disable();
       layersRef.current.editHandler = null;
       setIsEditing(false);
@@ -785,8 +787,9 @@ export function MapEditorMap({
   useEffect(() => {
     if (!mapRef.current || !ready) return;
     (async () => {
+      const map = mapRef.current;
       const L = await import("leaflet");
-      const map = mapRef.current!;
+      if (!map || mapRef.current !== map) return;
       if (layersRef.current.zones) map.removeLayer(layersRef.current.zones);
       const group = new L.FeatureGroup().addTo(map);
       layersRef.current.zones = group;
@@ -812,8 +815,9 @@ export function MapEditorMap({
   useEffect(() => {
     if (!mapRef.current || !ready) return;
     (async () => {
+      const map = mapRef.current;
       const L = await import("leaflet");
-      const map = mapRef.current!;
+      if (!map || mapRef.current !== map) return;
       if (layersRef.current.p3) map.removeLayer(layersRef.current.p3);
       if (!showParagraph3) return;
       const group = new L.FeatureGroup().addTo(map);
@@ -839,8 +843,9 @@ export function MapEditorMap({
   useEffect(() => {
     if (!mapRef.current || !ready) return;
     (async () => {
+      const map = mapRef.current;
       const L = await import("leaflet");
-      const map = mapRef.current!;
+      if (!map || mapRef.current !== map) return;
       if (layersRef.current.wl) map.removeLayer(layersRef.current.wl);
       if (!showWatercourses) return;
       const group = new L.FeatureGroup().addTo(map);
@@ -871,8 +876,9 @@ export function MapEditorMap({
   useEffect(() => {
     if (!mapRef.current || !ready) return;
     (async () => {
+      const map = mapRef.current;
       const L = await import("leaflet");
-      const map = mapRef.current!;
+      if (!map || mapRef.current !== map) return;
       if (layersRef.current.ndvi) {
         map.removeLayer(layersRef.current.ndvi);
         layersRef.current.ndvi = null;
@@ -1107,8 +1113,9 @@ export function MapEditorMap({
   useEffect(() => {
     if (!mapRef.current || !ready) return;
     (async () => {
+      const map = mapRef.current;
       const L = await import("leaflet");
-      const map = mapRef.current!;
+      if (!map || mapRef.current !== map) return;
       const active = new Set((wmsOverlays ?? []).map((o) => o.id));
       // Remove overlays that are no longer active
       layersRef.current.wms.forEach((layer, id) => {
@@ -1337,8 +1344,9 @@ export function MapEditorMap({
   useEffect(() => {
     if (!mapRef.current || !ready) return;
     (async () => {
+      const map = mapRef.current;
       const L = await import("leaflet");
-      const map = mapRef.current!;
+      if (!map || mapRef.current !== map) return;
       if (layersRef.current.addressMarker) {
         map.removeLayer(layersRef.current.addressMarker);
         layersRef.current.addressMarker = null;
@@ -1361,8 +1369,9 @@ export function MapEditorMap({
   useEffect(() => {
     if (!mapRef.current || !ready) return;
     (async () => {
+      const map = mapRef.current;
       const L = await import("leaflet");
-      const map = mapRef.current!;
+      if (!map || mapRef.current !== map) return;
       if (layersRef.current.preview) {
         map.removeLayer(layersRef.current.preview);
         layersRef.current.preview = null;
