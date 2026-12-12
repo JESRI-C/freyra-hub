@@ -77,6 +77,38 @@ export function zipFiles(files: Record<string, string | Uint8Array>): Uint8Array
   }
   return out;
 }
+/** Structural consistency only. The authorised frozen submission remains the source of truth. */
+export function checkWorkOrderExport(revision: ReportRevision) {
+  const { workOrderApproval, sections, sources } = revision.content;
+  if (!workOrderApproval) return;
+  const ids = new Set<string>();
+  for (const source of sources) {
+    if (!source.id.startsWith("task-original:")) continue;
+    if (ids.has(source.id) || !source.checksum || !/^[0-9a-f]{64}$/.test(source.checksum))
+      throw new Error("Ugyldig eller gentaget originalreference i rapporten.");
+    ids.add(source.id);
+  }
+  for (const section of sections) {
+    for (const id of section.sourceIds) {
+      if (id.startsWith("task-original:") && !ids.has(id))
+        throw new Error("Rapporten henviser til en original, der mangler i kilderegisteret.");
+    }
+  }
+  // The ZIP includes the entire revision, including fields not rendered by the PDF.
+  // Never publish the model envelope. Human findings belong in reviewed sections.
+  const pending: unknown[] = [revision];
+  const visited = new Set<object>();
+  while (pending.length) {
+    const value = pending.pop();
+    if (!value || typeof value !== "object" || visited.has(value)) continue;
+    visited.add(value);
+    if (("schema" in value && typeof value.schema === "string" && value.schema.startsWith("freyra.photo."))
+        || ("photo_sha256" in value && "suggestion" in value))
+      throw new Error("Fjern modeldata fra rapportgrundlaget. Bevar dem i den separate fotokontrol.");
+    for (const child of Object.values(value)) pending.push(child);
+  }
+}
+
 export function reportLines(revision: ReportRevision): string[] {
   const c = revision.content;
   const source = reportWorkOrderDataBasis(c);
@@ -393,6 +425,7 @@ export async function generateReportFile(
   format: ReportFormat,
   images: ReportImage[] = [],
 ): Promise<{ bytes: Uint8Array; checksum: string; filename: string; mime: string }> {
+  checkWorkOrderExport(revision);
   let bytes: Uint8Array;
   let mime: string;
   if (format === "pdf") {

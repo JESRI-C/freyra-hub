@@ -94,6 +94,7 @@ import { listProjectMedia } from "@/services/project-media-service";
 import { getDroneUploadMapOverview } from "@/services/monitoring/drone-upload-map-service";
 import { ProjectMediaGallery } from "@/components/project-workspace/ProjectMediaGallery";
 import { ProjectMediaAvailabilityNotice } from "@/components/project-workspace/ProjectMediaAvailabilityNotice";
+import type { AtlasViewState } from "@/lib/atlas-navigation";
 import { ProjectPhotoAtlas } from "@/components/project-workspace/ProjectPhotoAtlas";
 import { ProjectSourcePhoto } from "@/components/project-workspace/ProjectSourcePhoto";
 import { ProjectMediaUploadPanel } from "@/components/project-workspace/ProjectMediaUploadPanel";
@@ -200,6 +201,14 @@ export const Route = createFileRoute("/app/projects/$slug")({
 const TABS = PROJECT_TABS.map((tab) => ({ ...tab }));
 // ─── Page ─────────────────────────────────────────────────────────────────────
 function ProjectPage() {
+  const { user, currentOrg } = useAuth();
+  const project = Route.useLoaderData();
+  const context = [user?.id, currentOrg?.id, project?.organization_id, project?.id];
+  return <ScopedProjectPage key={JSON.stringify(context)} />;
+}
+
+function ScopedProjectPage() {
+  const [atlasView, setAtlasView] = useState<AtlasViewState>();
   const { user } = useAuth();
   const { slug } = Route.useParams();
   const search = Route.useSearch();
@@ -227,7 +236,9 @@ function ProjectPage() {
       view={view}
       taskFocused={view.kind === "tab" && view.id === "handlinger" && !!search.task}
       onNavigate={(next) => void navigate({ search: projectViewSearch(search, next) })}
-      renderTab={(tab) => <ProjectDetailPage activeTab={tab} />}
+      renderTab={(tab) => (
+        <ProjectDetailPage activeTab={tab} atlasView={atlasView} rememberAtlas={setAtlasView} />
+      )}
       renderStep={(step) => <MunicipalProjectPage step={step} />}
     />
   );
@@ -282,7 +293,15 @@ function MunicipalProjectPage({ step }: { step: MunicipalStep }) {
     />
   );
 }
-function ProjectDetailPage({ activeTab }: { activeTab: ProjectTab }) {
+function ProjectDetailPage({
+  activeTab,
+  atlasView,
+  rememberAtlas,
+}: {
+  activeTab: ProjectTab;
+  atlasView?: AtlasViewState;
+  rememberAtlas: (view: AtlasViewState) => void;
+}) {
   const [editingPurpose, setEditingPurpose] = useState(false);
   const { slug } = Route.useParams();
   const search = Route.useSearch();
@@ -1003,6 +1022,8 @@ function ProjectDetailPage({ activeTab }: { activeTab: ProjectTab }) {
                     {project.organization_id ? (
                       <ProjectPhotoAtlas
                         key={projectId}
+                        initialView={atlasView}
+                        onRemember={rememberAtlas}
                         scope={{ organizationId: project.organization_id, projectId }}
                         projectName={project.name}
                         organizationName={currentOrg?.name ?? "Organisation ikke valgt"}

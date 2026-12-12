@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
+import { atlasSelection, type AtlasViewState } from "@/lib/atlas-navigation";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
@@ -45,6 +46,8 @@ const button =
 const field =
   "mt-1 min-h-11 w-full min-w-0 rounded-lg border bg-background px-3 py-2 text-base sm:text-sm";
 type Props = {
+  initialView?: AtlasViewState;
+  onRemember?: (view: AtlasViewState) => void;
   scope: ProjectScope;
   projectName: string;
   organizationName: string;
@@ -54,6 +57,8 @@ type Props = {
   mediaAvailable?: boolean;
 };
 export function ProjectPhotoAtlas({
+  initialView,
+  onRemember,
   scope,
   projectName,
   organizationName,
@@ -64,26 +69,52 @@ export function ProjectPhotoAtlas({
 }: Props) {
   const cache = useQueryClient();
   const [positionsOpen, setPositionsOpen] = useState(false);
-  const [selected, setSelected] = useState("");
+  const [requested, setSelected] = useState(initialView?.source ?? "");
+  const [lastId, setLastId] = useState(initialView?.lastId ?? null);
+  const [focusId, setFocusId] = useState<string | null>(null);
+  const [missingLimit, setMissingLimit] = useState(24);
+  const lastButton = useRef<HTMLButtonElement>(null);
+  const summary = useRef<HTMLDivElement>(null);
   const [file, setFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<PhotoAtlas | null>(null);
   const [busy, setBusy] = useState("");
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
-  const [search, setSearch] = useState("");
-  const [watercourse, setWatercourse] = useState("");
-  const [date, setDate] = useState("");
-  const [section, setSection] = useState("");
+  const [search, setSearch] = useState(initialView?.search ?? "");
+  const [watercourse, setWatercourse] = useState(initialView?.watercourse ?? "");
+  const [date, setDate] = useState(initialView?.date ?? "");
+  const [section, setSection] = useState(initialView?.section ?? "");
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [limit, setLimit] = useState(24);
+  const [limit, setLimit] = useState(initialView?.limit ?? 24);
   const [report, setReport] = useState<ReportRevision | null>(null);
   const key = ["photo-atlas-sources", scope.organizationId, scope.projectId];
   const sources = useQuery({ queryKey: key, queryFn: () => listPhotoAtlasSources(scope) });
+  // Wait for the scoped source list before querying a remembered atlas.
+  const selected = sources.data?.some((source) => source.id === requested) ? requested : "";
+  function resetFilters() {
+    setSearch("");
+    setWatercourse("");
+    setDate("");
+    setSection("");
+    setLastId(null);
+    setFocusId(null);
+    setLimit(24);
+    setMissingLimit(24);
+  }
   useEffect(() => {
-    if (sources.data && !sources.data.some((s) => s.id === selected))
-      setSelected(sources.data[0]?.id ?? "");
-  }, [sources.data, selected]);
+    if (!sources.isSuccess || sources.isFetching || selected) return;
+    if (requested) {
+      resetFilters();
+      setActiveId(null);
+      setReport(null);
+      setMessage("Det tidligere fotoatlas er ikke længere i listen. Udvalget er nulstillet.");
+    }
+    setSelected(sources.data[0]?.id ?? "");
+  }, [sources.isSuccess, sources.isFetching, sources.data, requested, selected]);
+  useEffect(() => {
+    if (selected) onRemember?.({ source: selected, search, watercourse, date, section, lastId, limit });
+  }, [selected, search, watercourse, date, section, lastId, limit, onRemember]);
   const atlas = useQuery({
     queryKey: ["photo-atlas", scope.organizationId, scope.projectId, selected],
     queryFn: () => loadPhotoAtlas(scope, selected),
@@ -119,7 +150,26 @@ export function ProjectPhotoAtlas({
       ),
     [photos, reviews, search, watercourse, date, section],
   );
-  useEffect(() => setLimit(24), [search, watercourse, date, section, selected]);
+  const cursor = useMemo(() => atlasSelection(filtered, lastId), [filtered, lastId]);
+  function openPhoto(id: string) {
+    setLastId(id);
+    setActiveId(id);
+  }
+  function returnToPhoto() {
+    setActiveId(null);
+    setLimit((size) => Math.max(size, cursor.visibleLimit));
+    setFocusId(lastId);
+  }
+  useEffect(() => {
+    if (!focusId || activeId) return;
+    const frame = requestAnimationFrame(() => {
+      const target = lastButton.current ?? summary.current;
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView({ block: "nearest" });
+      setFocusId(null);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focusId, activeId, limit]);
   const points = useMemo<DroneUploadMapPoint[]>(
     () =>
       filtered
@@ -252,6 +302,8 @@ export function ProjectPhotoAtlas({
                 setUploadProgress(Math.round(p)),
               );
               await cache.invalidateQueries({ queryKey: key });
+              resetFilters();
+              setReport(null);
               setSelected(result.id);
               setMessage(
                 "Fotoatlasset er gemt. Originalernes metadata og kontrolsummer er bevaret; vandløb og strækning skal gennemgås.",
@@ -313,6 +365,8 @@ export function ProjectPhotoAtlas({
                     );
                     setUploadProgress(null);
                     await cache.invalidateQueries({ queryKey: key });
+                    resetFilters();
+                    setReport(null);
                     setSelected(result.id);
                     setFile(null);
                     setPreview(null);
@@ -332,7 +386,11 @@ export function ProjectPhotoAtlas({
           Du har læseadgang. En projektmedarbejder kan tilføje billeder og ændre vurderinger.
         </p>
       )}
-      {sources.isPending ? (
+      {sources.isError ? (
+        <button type="button" className={button} onClick={() => void sources.refetch()}>
+          Hent listen igen
+        </button>
+      ) : sources.isPending ? (
         <p>Indlæser fotoatlas…</p>
       ) : !sources.data?.length ? (
         <p className="rounded-lg border border-dashed p-4">
@@ -350,10 +408,7 @@ export function ProjectPhotoAtlas({
                 setSelected(e.target.value);
                 setReport(null);
                 setActiveId(null);
-                setSearch("");
-                setWatercourse("");
-                setDate("");
-                setSection("");
+                resetFilters();
               }}
             >
               {sources.data.map((s) => (
@@ -363,7 +418,11 @@ export function ProjectPhotoAtlas({
               ))}
             </select>
           </label>
-          {atlas.isPending ? (
+          {atlas.isError ? (
+            <button type="button" className={button} onClick={() => void atlas.refetch()}>
+              Hent fotoatlas igen
+            </button>
+          ) : atlas.isPending ? (
             <p role="status">Indlæser det private billedgrundlag…</p>
           ) : (
             atlas.data && (
@@ -380,7 +439,11 @@ export function ProjectPhotoAtlas({
                       type="search"
                       className={field}
                       value={search}
-                      onChange={(e) => setSearch(e.target.value)}
+                      onChange={(e) => {
+                        setLimit(24);
+                        setMissingLimit(24);
+                        setSearch(e.target.value);
+                      }}
                       placeholder="Foto-ID, filnavn, beskrivelse eller artsbud"
                     />
                   </label>
@@ -389,7 +452,11 @@ export function ProjectPhotoAtlas({
                     <select
                       className={field}
                       value={watercourse}
-                      onChange={(e) => setWatercourse(e.target.value)}
+                      onChange={(e) => {
+                        setLimit(24);
+                        setMissingLimit(24);
+                        setWatercourse(e.target.value);
+                      }}
                     >
                       <option value="">Alle vandløb</option>
                       {[...new Set(photos.map((p) => p.watercourse).filter(Boolean))]
@@ -404,7 +471,11 @@ export function ProjectPhotoAtlas({
                     <select
                       className={field}
                       value={date}
-                      onChange={(e) => setDate(e.target.value)}
+                      onChange={(e) => {
+                        setLimit(24);
+                        setMissingLimit(24);
+                        setDate(e.target.value);
+                      }}
                     >
                       <option value="">Alle optagedatoer</option>
                       {[...new Set(photos.map((p) => p.date).filter((v): v is string => !!v))]
@@ -421,7 +492,11 @@ export function ProjectPhotoAtlas({
                     <select
                       className={field}
                       value={section}
-                      onChange={(e) => setSection(e.target.value)}
+                      onChange={(e) => {
+                        setLimit(24);
+                        setMissingLimit(24);
+                        setSection(e.target.value);
+                      }}
                     >
                       <option value="">Alle billedgrupper</option>
                       {[...new Set(photos.map((p) => p.section_id).filter(Boolean))]
@@ -432,11 +507,49 @@ export function ProjectPhotoAtlas({
                     </select>
                   </label>
                 </div>
-                <p role="status">
-                  {filtered.length} af {photos.length} fotos ·{" "}
-                  {filtered.filter((p) => p.image).length} med illustration. Billedgrupper er ikke
-                  nødvendigvis geografiske delstrækninger.
-                </p>
+                <div ref={summary} tabIndex={-1} className="space-y-2 rounded-xl border p-3">
+                  <p role="status" aria-live="polite">
+                    {filtered.length} af {photos.length} fotos · {cursor.located} med kamera-GPS ·{" "}
+                    {cursor.missing.length} uden placering
+                  </p>
+                  <p className="text-sm text-muted-foreground">
+                    {filtered.filter((p) => p.image).length} med illustration. Billedgrupper er ikke
+                    nødvendigvis geografiske delstrækninger.
+                  </p>
+                  {lastId && cursor.index >= 0 && (
+                    <button type="button" className={button} onClick={() => openPhoto(lastId)}>
+                      Fortsæt ved {lastId} · {cursor.index + 1} af {cursor.count}
+                    </button>
+                  )}
+                  {lastId && cursor.index === -1 && !records.isFetching && (
+                    <p role="status">Det seneste foto er ikke i udvalget. Kontrollér filtrene.</p>
+                  )}
+                  <button type="button" className={button} onClick={resetFilters}>
+                    Nulstil udvalg
+                  </button>
+                </div>
+                {cursor.missing.length > 0 && (
+                  <details className="rounded-lg border p-3">
+                    <summary className="min-h-11 cursor-pointer py-2 font-medium">
+                      Uden kameraposition ({cursor.missing.length})
+                    </summary>
+                    <p className="text-sm">Med i udvalget og udeladt fra kortet.</p>
+                    <ul>
+                      {cursor.missing.slice(0, missingLimit).map((photo) => (
+                        <li key={photo.id}>
+                          <button type="button" className={button} onClick={() => openPhoto(photo.id)}>
+                            {photo.id} · {photoDateLabel(photo)}
+                          </button>
+                        </li>
+                      ))}
+                    </ul>
+                    {cursor.missing.length > missingLimit && (
+                      <button type="button" className={button} onClick={() => setMissingLimit(missingLimit + 24)}>
+                        Vis flere uden placering
+                      </button>
+                    )}
+                  </details>
+                )}
                 <details className="rounded-lg border p-3">
                   <summary className="cursor-pointer font-medium">
                     Kort over kamerapositioner
@@ -459,7 +572,7 @@ export function ProjectPhotoAtlas({
                         showWatercourses={false}
                         showDroneUploads
                         fitDroneUploads
-                        onDronePhotoClick={setActiveId}
+                        onDronePhotoClick={openPhoto}
                         height={420}
                       />
                     </>
@@ -600,8 +713,10 @@ export function ProjectPhotoAtlas({
                         <button
                           type="button"
                           key={p.id}
-                          className="overflow-hidden rounded-xl border bg-card text-left hover:shadow-md"
-                          onClick={() => setActiveId(p.id)}
+                          className="overflow-hidden rounded-xl border bg-card text-left hover:shadow-md aria-[current=true]:ring-2 aria-[current=true]:ring-primary focus-visible:outline-2"
+                          ref={p.id === lastId ? lastButton : undefined}
+                          aria-current={p.id === lastId ? "true" : undefined}
+                          onClick={() => openPhoto(p.id)}
                         >
                           {p.image ? (
                             <img
@@ -651,14 +766,15 @@ export function ProjectPhotoAtlas({
           key={selected + active.id + (activeReview?.entry.version ?? 0)}
           photo={active}
           photos={photos}
+          cursor={cursor}
           initial={activeReview?.review ?? initialAtlasReview(active)}
           media={media}
           mediaAvailable={mediaAvailable}
           canEdit={canEdit && !records.isPending && !records.error}
           version={activeReview?.entry.version ?? 0}
           savedAt={activeReview?.entry.created_at}
-          onClose={() => setActiveId(null)}
-          onNavigate={setActiveId}
+          onClose={returnToPhoto}
+          onNavigate={openPhoto}
           onSave={async (review) => {
             if (!mediaAvailable)
               throw new Error(
@@ -666,7 +782,7 @@ export function ProjectPhotoAtlas({
               );
             await savePhotoAtlasReview(scope, selected, active.id, review, activeReview?.entry);
             await cache.invalidateQueries({ queryKey: reviewKey });
-            setActiveId(null);
+            returnToPhoto();
             setMessage("Fotogennemgangen er gemt som en ny version i projektets revisionsspor.");
           }}
         />
@@ -698,6 +814,7 @@ const reviewFields: { key: keyof AtlasReview; label: string; type?: "date" }[] =
 function AtlasPhotoDialog({
   photo,
   photos,
+  cursor,
   initial,
   media,
   mediaAvailable,
@@ -710,6 +827,7 @@ function AtlasPhotoDialog({
 }: {
   photo: AtlasPhoto;
   photos: AtlasPhoto[];
+  cursor: ReturnType<typeof atlasSelection>;
   initial: AtlasReview;
   media: ProjectMediaItem[];
   mediaAvailable: boolean;
@@ -728,7 +846,7 @@ function AtlasPhotoDialog({
   const comparison = comparisonPhoto
     ? documentedPhotoComparison(photo, comparisonPhoto, draft)
     : null;
-  const index = photos.findIndex((p) => p.id === photo.id);
+  const { previous, next } = cursor;
   const source = safeSourceUrl(photo.source);
   return (
     <Dialog
@@ -765,19 +883,24 @@ function AtlasPhotoDialog({
           </p>
         )}
         <div className="flex flex-wrap gap-2">
+          <span role="status" className="text-sm">
+            {cursor.index < 0
+              ? "Fotoet er ikke længere i udvalget"
+              : `Foto ${cursor.index + 1} af ${cursor.count} i udvalget`}
+          </span>
           <button
             type="button"
             className={button}
-            disabled={index === 0}
-            onClick={() => onNavigate(photos[index - 1].id)}
+            disabled={busy || !previous}
+            onClick={() => previous && onNavigate(previous)}
           >
             Forrige foto
           </button>
           <button
             type="button"
             className={button}
-            disabled={index === photos.length - 1}
-            onClick={() => onNavigate(photos[index + 1].id)}
+            disabled={busy || !next}
+            onClick={() => next && onNavigate(next)}
           >
             Næste foto
           </button>
@@ -834,7 +957,7 @@ function AtlasPhotoDialog({
               </a>
             )}
             <label className="block text-sm">
-              Sammenlign med en anden optagelse
+              Sammenlign med en anden optagelse fra hele atlasset
               <select
                 className={field}
                 value={draft.comparisonPhotoId}

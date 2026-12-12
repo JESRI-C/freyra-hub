@@ -89,6 +89,8 @@ export async function uploadFieldPhoto(input: {
         "Overførslen er ikke kvitteret. Behold originalfilen og prøv igen.",
       );
     upload = parseFieldPhotoUpload(finalized.data[0], projectId, uploadId);
+    if (upload.created_by !== actor || JSON.stringify(upload.payload) !== JSON.stringify(payload))
+      throw new Error("Kvitteringen tilhører en anden bruger eller opgave. Behold originalen.");
     if (!upload.received_at) throw new Error("Serveren har ikke bekræftet modtagelsen.");
   }
   if (input.signal?.aborted)
@@ -103,5 +105,11 @@ export async function uploadFieldPhoto(input: {
     throw new Error(
       "Den gemte fils checksum matcher ikke originalen. Behold din fil; denne upload kræver afklaring.",
     );
+  // A delayed verification must not acknowledge a paused or replaced local queue.
+  const current = await supabase.auth.getSession();
+  if (input.signal?.aborted)
+    throw new Error("Uploaden er sat på pause. Behold originalfilen.");
+  if (current.error || current.data.session?.user.id !== actor || !current.data.session.access_token)
+    throw new Error("Sessionen er ændret. Behold originalen og genoptag med samme bruger.");
   return { upload, receipt };
 }

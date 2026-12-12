@@ -1,3 +1,4 @@
+import { DashboardToday } from "@/components/DashboardToday";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useSuspenseQuery, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
@@ -30,7 +31,7 @@ import { getAllNatureProjectSummaries } from "@/services/projects-service";
 import { getAllOpenActions } from "@/services/actions-service";
 import { getAllReports } from "@/services/reports-service";
 export const Route = createFileRoute("/app/overview")({
-  head: () => ({ meta: [{ title: "Dashboard — Freyra" }] }),
+  head: () => ({ meta: [{ title: "I dag · Freyra" }] }),
   component: DashboardPage,
 });
 // ─── Static structure copy (module map & workflow) ───────────────────────────
@@ -183,6 +184,7 @@ function DashboardPage() {
   );
   return (
     <main className="p-6 max-w-[1500px] w-full mx-auto space-y-6">
+      <DashboardToday />
       <section
         aria-labelledby="dashboard-workflow"
         className="space-y-3 rounded-2xl border bg-card p-5"
@@ -222,9 +224,9 @@ function DashboardPage() {
       <section className="rounded-2xl border bg-gradient-to-br from-leaf/20 via-card to-card p-8 relative overflow-hidden">
         <div className="max-w-3xl space-y-3">
           <Pill tone="success">Dit projektarbejde</Pill>
-          <h1 className="text-3xl md:text-4xl font-semibold tracking-tight">
+          <h2 className="text-3xl md:text-4xl font-semibold tracking-tight">
             Fra naturproblem til dokumenteret indsats
-          </h1>
+          </h2>
           <p className="text-muted-foreground leading-relaxed">
             Beskriv problemet, planlæg arbejdet og følg udførelsen. Saml registreringer og
             originalfotos, så I kan vurdere ændringerne og forklare indsatsen.

@@ -1,7 +1,7 @@
 import { reportWorkOrderDataBasis, type ReportRevision } from "./report-document";
 import type { ReportImage } from "@/services/report-assets";
 import { WorkflowReportSnapshotSchema } from "./workflow-report";
-import { generateReportFile, zipFiles } from "./report-export";
+import { checkWorkOrderExport, generateReportFile, zipFiles } from "./report-export";
 export async function buildWorkflowReportPackage(
   revision: ReportRevision,
   images: ReportImage[] = [],
@@ -32,6 +32,7 @@ export async function buildWorkOrderReportPackage(
   revision: ReportRevision,
   signOriginal?: (id: string) => Promise<{ url: string; sha256: string }>,
 ) {
+  checkWorkOrderExport(revision);
   const approval = revision.content.workOrderApproval;
   if (!approval) throw new Error("Rapporten mangler en fastholdt faglig godkendelse.");
   const source = reportWorkOrderDataBasis(revision.content);
