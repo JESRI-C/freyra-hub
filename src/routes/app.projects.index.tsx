@@ -1,6 +1,7 @@
 import { StartActions } from "@/components/redesign/StartActions";
 import { WorkspaceTools } from "@/components/redesign/WorkspaceTools";
 import { AdvancedSettings } from "@/components/redesign/AdvancedSettings";
+import { programFeatureLink, projectToolById } from "@/lib/program-map";
 import {
   PROJECT_JOURNEY,
   projectJourneySearch,
@@ -30,6 +31,10 @@ import {
 
 export const Route = createFileRoute("/app/projects/")({
   head: () => ({ meta: [{ title: "Projektoversigt — Freyra" }] }),
+  validateSearch: (search: Record<string, unknown>): { tool?: string } => {
+    const tool = projectToolById(search.tool);
+    return tool ? { tool: tool.id } : {};
+  },
   component: ProjectsIndexPage,
 });
 
@@ -73,6 +78,7 @@ function ProjectsIndexPage() {
   const orgId = currentOrg?.id ?? "";
   const canCreate = canCreateProject(currentOrg?.role);
   const navigate = useNavigate();
+  const tool = projectToolById(Route.useSearch().tool);
   const [q, setQ] = useState("");
   const [startStep, setStartStep] = useState<ProjectJourneyId | null>(null);
   const caseList = useRef<HTMLElement>(null);
@@ -85,6 +91,17 @@ function ProjectsIndexPage() {
   const [storedProjectId, setStoredProjectId] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [localSummaries, setLocalSummaries] = useState<NatureProjectSummary[]>([]);
+
+  function caseLink(project: { id: string; slug?: string | null }) {
+    const destination = tool && programFeatureLink(tool, project.id);
+    return (
+      destination ?? {
+        to: "/app/projects/$slug" as const,
+        params: { slug: project.slug ?? project.id },
+        search: projectJourneySearch(startStep ?? undefined),
+      }
+    );
+  }
 
   const { data: querySummaries } = useSuspenseQuery({
     queryKey: [
@@ -226,7 +243,6 @@ function ProjectsIndexPage() {
     }
 
     const newId = inserted.id;
-    const newSlug = inserted.slug ?? newId;
 
     // Optimistic local summary so it appears instantly on return
     const newSummary: NatureProjectSummary = {
@@ -278,33 +294,49 @@ function ProjectsIndexPage() {
 
     submissionGuard.current = false;
     setSubmitting(false);
-    navigate({ to: "/app/projects/$slug", params: { slug: newSlug } });
+    navigate(caseLink(inserted));
   }
 
   return (
-    <main className="p-6 max-w-[1400px] w-full mx-auto space-y-5 pb-16">
-      <StartActions
-        canCreate={canCreate}
-        selected={startStep}
-        onChoose={(action) => {
-          if (action === "new") {
-            if (canCreate) setShowCreateModal(true);
-          } else {
-            setStartStep(action);
-            requestAnimationFrame(() => {
-              caseList.current?.scrollIntoView({ behavior: "instant", block: "start" });
-              caseList.current?.focus();
-            });
-          }
-        }}
-      />
+    <main className="min-w-0 p-3 sm:p-6 max-w-[1400px] w-full mx-auto space-y-5 pb-16">
+      {tool ? (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border bg-secondary p-4">
+          <div className="min-w-0 [overflow-wrap:anywhere]">
+            <p className="text-sm text-muted-foreground">Vælg en sag for at åbne</p>
+            <h1 className="text-xl font-semibold">{tool.title}</h1>
+          </div>
+          <Link
+            to="/app/projects"
+            search={{}}
+            className="inline-flex min-h-11 items-center text-sm font-medium underline"
+          >
+            Vis hele sagsforløbet
+          </Link>
+        </div>
+      ) : (
+        <StartActions
+          canCreate={canCreate}
+          selected={startStep}
+          onChoose={(action) => {
+            if (action === "new") {
+              if (canCreate) setShowCreateModal(true);
+            } else {
+              setStartStep(action);
+              requestAnimationFrame(() => {
+                caseList.current?.scrollIntoView({ behavior: "instant", block: "start" });
+                caseList.current?.focus();
+              });
+            }
+          }}
+        />
+      )}
       <section
         ref={caseList}
         tabIndex={-1}
         className="scroll-mt-20 space-y-5"
         aria-label="Dine sager"
       >
-        {startStep && (
+        {!tool && startStep && (
           <div
             role="status"
             className="rounded-lg border border-primary/30 bg-secondary p-4 text-sm"
@@ -318,8 +350,12 @@ function ProjectsIndexPage() {
           </div>
         )}
         <PageHeader
+          stackOnMobile
           title={MUNICIPAL_WORKFLOW ? "Sager" : "Projektoversigt"}
-          description="Åbn et projekt for at se formålet, planlægge indsatsen og følge dokumentationen."
+          description={
+            tool?.purpose ??
+            "Åbn et projekt for at se formålet, planlægge indsatsen og følge dokumentationen."
+          }
           actions={
             <div className="flex items-center gap-2">
               <Pill tone="info">{summaries.length} sager</Pill>
@@ -331,7 +367,7 @@ function ProjectsIndexPage() {
                     ? "Opret et projekt"
                     : "Kun ejer, administrator eller redaktør kan oprette projekter"
                 }
-                className="inline-flex items-center gap-1.5 rounded-xl bg-primary text-primary-foreground px-3.5 py-2 text-sm font-medium hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50 transition-colors"
+                className="inline-flex min-h-11 items-center gap-1.5 rounded-xl bg-primary text-primary-foreground px-3.5 py-2 text-sm font-medium hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50 transition-colors"
               >
                 <Plus className="h-4 w-4" />
                 Opret sag
@@ -384,18 +420,21 @@ function ProjectsIndexPage() {
           <div className="flex items-center gap-2 bg-muted/40 border rounded-xl px-3 py-2.5">
             <Search className="h-4 w-4 text-muted-foreground shrink-0" />
             <input
+              type="search"
+              aria-label="Søg efter sagsnavn, placering eller type"
               value={q}
               onChange={(e) => setQ(e.target.value)}
               placeholder="Søg efter sagsnavn, placering eller type…"
-              className="flex-1 bg-transparent outline-none text-sm"
+              className="min-w-0 flex-1 bg-transparent text-base focus-visible:outline-2 focus-visible:outline-primary"
             />
           </div>
           <div className="flex flex-wrap items-center gap-1.5">
             {STATUS_FILTERS.map((f) => (
               <button
                 key={f}
+                aria-pressed={statusFilter === f}
                 onClick={() => setStatusFilter(f)}
-                className={`text-xs px-3 py-1.5 rounded-full border transition-colors ${
+                className={`min-h-11 text-sm px-3 py-1.5 rounded-full border transition-colors ${
                   statusFilter === f
                     ? "bg-primary text-primary-foreground border-primary"
                     : "hover:bg-muted"
@@ -445,13 +484,11 @@ function ProjectsIndexPage() {
         {filtered.length > 0 ? (
           <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-4">
             {filtered.map((s) =>
-              MUNICIPAL_WORKFLOW || startStep ? (
+              MUNICIPAL_WORKFLOW || startStep || tool ? (
                 <Link
                   key={s.project.id}
-                  to="/app/projects/$slug"
-                  params={{ slug: s.project.slug ?? s.project.id }}
-                  search={projectJourneySearch(startStep ?? undefined)}
-                  className="group flex min-h-48 flex-col rounded-xl border bg-card p-6 transition hover:border-primary focus-visible:outline-2 focus-visible:outline-primary"
+                  {...caseLink(s.project)}
+                  className="group flex min-h-48 min-w-0 flex-col rounded-xl border bg-card p-6 transition hover:border-primary focus-visible:outline-2 focus-visible:outline-primary [overflow-wrap:anywhere]"
                 >
                   <span className="text-xs text-muted-foreground">
                     {s.project.municipality ?? "Område afventer"}
@@ -462,7 +499,7 @@ function ProjectsIndexPage() {
                       "Beskriv problemet og målet, og saml planen og dokumentationen her."}
                   </p>
                   <span className="mt-auto pt-6 text-sm font-medium text-primary">
-                    Åbn sagsforløb →
+                    Åbn {tool?.title ?? "sagsforløb"}
                   </span>
                 </Link>
               ) : (
@@ -480,7 +517,7 @@ function ProjectsIndexPage() {
                 summaries.length
                   ? "Prøv et kortere sagsnavn, eller nulstil filtrene."
                   : canCreate
-                    ? "Vælg Start en ny sag ovenfor. Giv sagen et navn, og tilføj derefter originalfotos."
+                    ? "Vælg Opret sag ovenfor. Giv sagen et navn, og tilføj derefter originalfotos."
                     : "Bed den ansvarlige om adgang til den sag, du skal arbejde med."
               }
             />
@@ -628,9 +665,7 @@ function ProjectsIndexPage() {
                   {storedProjectId && (
                     <button
                       type="button"
-                      onClick={() =>
-                        navigate({ to: "/app/projects/$slug", params: { slug: storedProjectId } })
-                      }
+                      onClick={() => navigate(caseLink({ id: storedProjectId }))}
                       className="block mt-2 underline"
                     >
                       Åbn gemt projekt

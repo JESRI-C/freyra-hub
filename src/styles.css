@@ -2,6 +2,13 @@
 @source "../src";
 @import "tw-animate-css";
 
+@font-face {
+  font-family: "Inter";
+  src: url("./assets/inter.woff2") format("woff2");
+  font-weight: 100 900;
+  font-display: swap;
+}
+
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
@@ -52,20 +59,20 @@
   --color-status-cached: var(--status-cached);
   --shadow-soft: 0 1px 2px rgb(42 46 53 / 0.03), 0 2px 8px rgb(42 46 53 / 0.04);
   --shadow-card: 0 1px 2px rgb(42 46 53 / 0.04), 0 6px 20px rgb(42 46 53 / 0.05);
-  --font-sans: "Helvetica Neue", system-ui, -apple-system, sans-serif;
+  --font-sans: "Inter", "Helvetica Neue", system-ui, -apple-system, sans-serif;
   --font-display: "Source Serif 4", Georgia, serif;
 }
 
 :root {
   --radius: 0.375rem;
 
-  --brand-deep: oklch(0.42 0.08 154);
-  --brand-mid: oklch(0.66 0.09 150);
-  --brand-beige: oklch(0.965 0.008 90);
-  --brand-ink: oklch(0.27 0.01 260);
+  --brand-deep: #245a38;
+  --brand-mid: #69a275;
+  --brand-beige: #f5f3ed;
+  --brand-ink: #24272b;
 
-  --background: oklch(0.985 0.003 90);
-  --foreground: oklch(0.32 0.01 260);
+  --background: #fbfaf8;
+  --foreground: var(--brand-ink);
 
   --card: oklch(1 0 0);
   --card-foreground: oklch(0.32 0.01 260);
@@ -73,7 +80,7 @@
   --popover: oklch(1 0 0);
   --popover-foreground: oklch(0.32 0.01 260);
 
-  --primary: oklch(0.42 0.08 154);
+  --primary: var(--brand-deep);
   --primary-foreground: oklch(0.985 0.005 90);
 
   --secondary: oklch(0.96 0.01 150);
@@ -82,7 +89,7 @@
   --muted: oklch(0.965 0.004 90);
   --muted-foreground: oklch(0.5 0.01 260);
 
-  --accent: oklch(0.94 0.02 150);
+  --accent: #e2efe4;
   --accent-foreground: var(--brand-deep);
 
   --leaf: oklch(0.66 0.09 150);

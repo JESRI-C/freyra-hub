@@ -19,6 +19,7 @@ export const PROGRAM_AREAS = [
 ];
 export type ProgramDestination =
   | { kind: "route"; path: string; selectAt?: string }
+  | { kind: "work-orders"; view: "customers" | "planning" | "map" }
   | { kind: "project"; view: ProjectView; work?: WorkOrderView; taskList?: WorkOrderListView };
 export type ProgramFeature = {
   id: string;
@@ -32,23 +33,31 @@ export type ProgramFeature = {
 };
 type RouteRow = [path: string, title: string, purpose: string, output: string, selectAt?: string];
 function pages(areaId: string, question: string, rows: RouteRow[]): ProgramFeature[] {
-  return rows.map(([path, title, purpose, output, selectAt]) => ({
-    id: path,
-    title,
-    areaId,
-    question,
-    purpose,
-    output,
-    status: "existing",
-    destination: { kind: "route", path, ...(selectAt ? { selectAt } : {}) },
-  }));
+  return rows.map(
+    ([
+      path,
+      title,
+      purpose,
+      output,
+      selectAt = path.startsWith("/app/reports") ? "/app/projects" : undefined,
+    ]) => ({
+      id: path,
+      title,
+      areaId,
+      question,
+      purpose,
+      output,
+      status: "existing",
+      destination: { kind: "route", path, ...(selectAt ? { selectAt } : {}) },
+    }),
+  );
 }
 export const PROGRAM_PAGES: ProgramFeature[] = [
   ...pages("overview", "Hvilket projekt arbejder du videre med?", [
     [
       "/app/overview",
-      "Dashboard",
-      "Få overblik over projekter, opgaver og de oplysninger, der mangler.",
+      "I dag",
+      "Find opgaver, frister og afleveringer til gennemgang på dit dashboard.",
       "Et sted at vælge den næste arbejdsopgave.",
     ],
     [
@@ -75,7 +84,7 @@ export const PROGRAM_PAGES: ProgramFeature[] = [
     [
       "/opgaver",
       "Mine opgaver",
-      "Åbn en tildelt opgave, læs instruktionen, og fortsæt med fotos, jobkort, udførelse og aflevering efter din adgang.",
+      "Åbn en tildelt opgave. Registrér tid, materialer og fotos på jobkortet, og aflever arbejdet.",
       "Status og dokumentation samlet på den samme opgave.",
     ],
   ]),
@@ -277,7 +286,7 @@ export const PROGRAM_PAGES: ProgramFeature[] = [
     [
       "/app/reports/approval",
       "Rapportgennemgang",
-      "Åbn den eksisterende rapportgennemgang. Dette er adskilt fra den kommende godkendelse af arbejdsopgavens aflevering.",
+      "Gennemgå en gemt rapportversion. Jobbets aflevering og timer godkendes særskilt.",
       "Et sted at gennemgå rapportmaterialet.",
     ],
     [
@@ -640,11 +649,53 @@ export const TASK_FEATURES: ProgramFeature[] = WORK_ORDER_PARTS.map((part) => ({
 }));
 const planningFeatures: ProgramFeature[] = [
   {
+    id: "work:planning",
+    areaId: "tasks",
+    title: "Ugeplan",
+    question: "Hvem skal udføre arbejdet i denne uge?",
+    purpose: "Planlæg job på tværs af sager, og fordel arbejdet mellem medarbejdere.",
+    output: "Ugens opgaver og tildelinger i de projekter, du leder.",
+    status: "existing",
+    destination: { kind: "work-orders", view: "planning" },
+  },
+  {
+    id: "work:map",
+    areaId: "tasks",
+    title: "Job på kort",
+    question: "Hvor ligger opgaverne?",
+    purpose: "Find arbejdsordrer under Kort og fotos, og se hvilke job der mangler en placering.",
+    output: "En geografisk oversigt over dit udvalg.",
+    status: "existing",
+    destination: { kind: "work-orders", view: "map" },
+  },
+  // Keep the original inventory IDs when a planned tool gains a working entry point.
+  {
+    id: "planned:customers",
+    areaId: "tasks",
+    title: "Kunder og sager",
+    question: "Hvilke sager og kontaktpersoner hører til kunden?",
+    purpose: "Søg i kunderegisteret, find kontakter, og opret en sag, hvis du har adgang.",
+    output: "Kundens sager og kontaktoplysninger. Et særskilt leverandørregister er ikke med.",
+    status: "partial",
+    destination: { kind: "work-orders", view: "customers" },
+  },
+  {
+    id: "planned:materials",
+    areaId: "tasks",
+    title: "Materialer og forbrug",
+    question: "Hvilke materialer er brugt på jobbet?",
+    purpose:
+      "Vælg en opgave. Som projektleder finder du forbrug og materialekatalog under Udført arbejde.",
+    output: "Mængder og enheder for jobbet. Udføreren registrerer materialer under Mine opgaver.",
+    status: "partial",
+    destination: { kind: "project", view: { kind: "tab", id: "handlinger" }, work: "execution" },
+  },
+  {
     id: "work:project-bookings",
     areaId: "tasks",
     title: "Projektets bookingoversigt",
     question: "Hvilket udstyr er reserveret til projektets opgaver?",
-    purpose: "Se reservationer i en periode og åbn den opgave, hvor de hører til.",
+    purpose: "Se booking af ressourcer i en periode, og åbn opgaven for at reservere udstyr.",
     output: "Et filtrerbart overblik over udstyr, datoer og aflysninger.",
     status: "existing",
     destination: { kind: "project", view: { kind: "tab", id: "handlinger" }, taskList: "bookings" },
@@ -712,16 +763,10 @@ export const PLANNED_FEATURES: ProgramFeature[] = [
     "Et kontrollerbart tidsgrundlag.",
   ],
   [
-    "materials",
-    "Materialer og forbrug",
-    "Registrér mængder og enheder fra et fælles materialekatalog.",
-    "Et forbrugsgrundlag knyttet til jobbet.",
-  ],
-  [
     "booking",
-    "Booking af ressourcer",
-    "Reservér maskiner, køretøjer og værktøj med konfliktkontrol.",
-    "En ressourcebooking på det konkrete job.",
+    "Booking på klokkeslæt",
+    "Reservér maskiner, køretøjer og værktøj i en del af dagen.",
+    "En reservation med start- og sluttidspunkt.",
   ],
   [
     "routes",
@@ -752,12 +797,6 @@ export const PLANNED_FEATURES: ProgramFeature[] = [
     "Fakturerings- og lønforbindelser",
     "Afstem arbejdsdata med dokumenterede økonomi- og lønforbindelser.",
     "Et kontrollerbart grundlag med særskilte kvitteringer.",
-  ],
-  [
-    "customers",
-    "Kunder, kontakter og leverandører",
-    "Saml kundeoplysninger, kontaktpersoner og leverandørreferencer med jobbet.",
-    "Et fælles kundestamregister og klare relationer.",
   ],
   [
     "job-settings",
@@ -809,9 +848,15 @@ export const SKYHOST_JOB_AREAS = [
     id: "details",
     title: "Detaljer",
     purpose: "Jobbets identitet, instruktion, datoer, ansvar, tildeling og bilag.",
-    remaining:
-      "Kunde- og kontaktfelter, jobtyper, ekstra felter, nummerserier, kapacitet og gentagelser mangler.",
-    featureIds: ["work:plan", "work:execution", "work:calendar", "work:schedule"],
+    remaining: "Jobtyper, ekstra felter, nummerserier, kapacitet og gentagelser mangler.",
+    featureIds: [
+      "work:plan",
+      "work:execution",
+      "work:calendar",
+      "work:schedule",
+      "work:planning",
+      "planned:customers",
+    ],
     planned: false,
   },
   {
@@ -829,7 +874,7 @@ export const SKYHOST_JOB_AREAS = [
     purpose: "Jobbets geografi, lag, lokationer og eventuel kørsel.",
     remaining:
       "Fælles job-/registreringsfiltre, ens totaler, polygonvalg og besøgsrækkefølge er ikke færdiggjort.",
-    featureIds: ["tab:livekort", "/app/connect/map"],
+    featureIds: ["work:map", "tab:livekort", "/app/connect/map"],
     planned: false,
   },
   {
@@ -863,9 +908,9 @@ export const SKYHOST_JOB_AREAS = [
     id: "materials",
     title: "Materialer",
     purpose: "Varenummer, enhed, mængde og materialeforbrug på jobbet.",
-    remaining: "Materialekatalog og jobforbrug skal forbindes og afprøves.",
-    featureIds: ["planned:materials"],
-    planned: true,
+    remaining: "Afprøv registrering fra Mine opgaver og opfølgning i projektets materialekatalog.",
+    featureIds: ["planned:materials", "/opgaver"],
+    planned: false,
   },
   {
     id: "booking",
@@ -900,38 +945,41 @@ export const INTEGRATION_FEATURES: ProgramFeature[] = [
     areaId: "professional",
     title: "Vandløbets centerlinje og delstrækninger",
     question: "Hvordan afgrænses arbejdet langs vandløbet?",
-    purpose: "Tegn eller importér centerlinje, retning og delstrækninger.",
-    output:
-      "Et versionsbundet vandløbsgrundlag. Den eksisterende særskilte visning skal samles med projektkortet.",
-    status: "unlinked",
+    purpose: "Åbn Vandløbsstrækninger og fotoobservationer under Faglig gennemgang.",
+    output: "Se vandløbets forløb. Redigering af centerlinjen kræver skriveadgang.",
+    status: "partial",
+    destination: { kind: "project", view: { kind: "step", id: "gennemgang" } },
   },
   {
     id: "integration:watercourse-observations",
     areaId: "professional",
     title: "Stedbundne vandløbsobservationer",
     question: "Hvilke forhold er observeret på vandløbet?",
-    purpose: "Sammenhold billeder, sted, observationstype og faglig vurdering.",
-    output: "Stedbundne observationer. Sammenhæng med det fælles opgaveforløb afventer samling.",
-    status: "unlinked",
+    purpose: "Åbn Vandløbsstrækninger og fotoobservationer, og sammenhold fotos med stedet.",
+    output: "Observationer på en delstrækning med tilhørende billeder og vurdering.",
+    status: "partial",
+    destination: { kind: "project", view: { kind: "step", id: "gennemgang" } },
   },
   {
     id: "integration:species",
     areaId: "assessment",
     title: "Artsgenkendelse",
     question: "Hvilken art kan billedet vise?",
-    purpose: "Få et artsforslag, og vurder det fagligt med det anvendte grundlag.",
-    output:
-      "Et forslag til faglig kontrol. Den særskilte visning afventer integration og udbyderprøve.",
-    status: "unlinked",
+    purpose: "Kontrollér projektvalget i Kort og zoner, før du bruger Artsgenkendelse fra billede.",
+    output: "Et artsforslag kræver en tilgængelig billedtjeneste og faglig kontrol.",
+    status: "partial",
+    destination: { kind: "route", path: "/app/connect/map" },
   },
   {
     id: "integration:report-draft",
     areaId: "delivery",
     title: "AI-rapportudkast",
     question: "Hvordan kan rapportteksten forberedes?",
-    purpose: "Forbered et tekstudkast ud fra valgt rapporttype og grundlag.",
-    output: "Et udkast til gennemgang. Den særskilte visning afventer integration og udbyderprøve.",
-    status: "unlinked",
+    purpose:
+      "Åbn en gemt, redigerbar rapport i biblioteket, og vælg Generér kildebaseret tekstforslag.",
+    output: "Tekstforslag kræver en tilgængelig tjeneste og skal gennemgås fagligt.",
+    status: "partial",
+    destination: { kind: "route", path: "/app/reports/library", selectAt: "/app/projects" },
   },
   {
     id: "integration:drone-processing",
@@ -961,6 +1009,7 @@ export function programFeatureMatches(feature: ProgramFeature, query: string) {
     feature.purpose,
     feature.output,
     ...skyhostNames,
+    feature.id === "tab:medier" ? "kort og fotos" : "",
     feature.areaId === "tasks" ? "job jobs jobkort arbejdsopgave" : "",
   ]
     .join(" ")
@@ -987,15 +1036,35 @@ export function programPageGuide(path: string) {
     (item) => item.destination?.kind === "route" && routeMatches(item.destination.path, path),
   );
 }
+/** Only registered nature-project destinations may survive a trip through the case picker. */
+export function projectToolById(id: unknown) {
+  return PROGRAM_FEATURES.find(
+    (feature) =>
+      feature.id === id &&
+      (feature.status === "existing" || feature.status === "partial") &&
+      (feature.destination?.kind === "project" ||
+        (feature.destination?.kind === "route" &&
+          feature.destination.selectAt === "/app/projects")),
+  );
+}
+
 export function programFeatureLink(
   feature: ProgramFeature,
   projectId?: string,
   context: ProjectNavigationSearch = {},
 ) {
   const d = feature.destination;
-  if (!d || feature.status === "planned") return undefined;
-  if (d.kind === "route") return { to: d.selectAt ?? d.path, search: {} };
-  if (!projectId) return { to: "/app/projects", search: {} };
+  if (!d || feature.status === "planned" || feature.status === "unlinked") return undefined;
+  if (d.kind === "work-orders") return { to: "/app/work-orders", search: { view: d.view } };
+  if (d.kind === "route" && d.selectAt !== "/app/projects")
+    return { to: d.selectAt ?? d.path, search: {} };
+  if (!projectId) return { to: "/app/projects", search: { tool: feature.id } };
+  if (d.kind === "route") {
+    // Report pages use ProjectContextBoundary. Geometry and maps resolve the ID from the path.
+    return d.path.endsWith("/$slug")
+      ? { to: d.path.replace("$slug", () => encodeURIComponent(projectId)), search: {} }
+      : { to: d.path, search: { project: projectId } };
+  }
   const search = projectViewSearch(context, d.view);
   if (d.taskList) {
     const { task: _task, work: _work, ...projectContext } = search;

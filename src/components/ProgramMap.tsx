@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Link } from "@tanstack/react-router";
+import { Search } from "lucide-react";
 import {
   PROGRAM_AREAS,
   PROGRAM_FEATURES,
@@ -8,12 +9,12 @@ import {
   type ProgramFeature,
   SKYHOST_JOB_AREAS,
 } from "@/lib/program-map";
-import { WorkspaceGuide } from "./WorkspaceGuide";
 import { ProjectManagementLinks } from "./ProjectManagementLinks";
 
-const control = "min-h-11 min-w-0 rounded-xl border bg-background px-3 py-2 text-base";
-const button =
-  "inline-flex min-h-11 items-center justify-center rounded-xl border px-4 py-2 text-sm font-medium";
+const focus =
+  "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary";
+const control = `min-h-11 w-full min-w-0 rounded-lg border bg-card px-3 py-2 text-base ${focus}`;
+const button = `inline-flex min-h-11 max-w-full items-center justify-center rounded-lg border bg-card px-4 py-2 text-sm font-medium hover:border-primary aria-pressed:border-primary aria-pressed:bg-secondary ${focus}`;
 const statusLabels = {
   existing: "Eksisterende visning",
   partial: "Under udbygning",
@@ -39,6 +40,11 @@ export function ProgramMap({
   const [localMode, setMode] = useState<"program" | "skyhost">("program");
   const mode = selectedMode ?? localMode;
   const term = query.trim().toLocaleLowerCase("da-DK");
+  function reset() {
+    setQuery("");
+    setArea("all");
+    setStatus("built");
+  }
   const visible = PROGRAM_FEATURES.filter(
     (item) =>
       (showDevelopment || item.id !== "/app/development") &&
@@ -48,68 +54,74 @@ export function ProgramMap({
         (status === "built" && (item.status === "existing" || item.status === "partial"))) &&
       programFeatureMatches(item, term),
   );
+  // Keep the familiar grouping but put a named tool before matches in help text.
+  if (term) {
+    const rank = (item: ProgramFeature) => {
+      const title = item.title.toLocaleLowerCase("da-DK");
+      return title === term ? 0 : title.includes(term) ? 1 : 2;
+    };
+    visible.sort((a, b) => rank(a) - rank(b));
+  }
   return (
-    <main className="mx-auto w-full max-w-[1200px] min-w-0 space-y-6 p-3 pb-12 sm:p-6 [overflow-wrap:anywhere]">
-      <header>
-        <h1 className="text-2xl font-semibold">Projektstyring</h1>
-        <p className="mt-2 text-sm text-muted-foreground">
-          Find funktionerne, forstå sammenhængen, og åbn det relevante arbejdsrum.
-        </p>
+    <main className="mx-auto w-full max-w-[1200px] min-w-0 space-y-5 p-3 pb-12 sm:p-6 [overflow-wrap:anywhere]">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-3xl font-semibold tracking-tight">Funktionsoversigt</h1>
+        <div className="flex flex-wrap gap-2" role="group" aria-label="Vælg oversigt">
+          <button
+            type="button"
+            className={button}
+            aria-pressed={mode === "program"}
+            onClick={() => (onModeChange ?? setMode)("program")}
+          >
+            GoFreyra
+          </button>
+          <button
+            type="button"
+            className={button}
+            aria-pressed={mode === "skyhost"}
+            onClick={() => (onModeChange ?? setMode)("skyhost")}
+          >
+            Skyhosts ti jobområder
+          </button>
+        </div>
       </header>
-      <ProjectManagementLinks />
-      <WorkspaceGuide
-        question="Hvad kan du bruge Freyra til?"
-        purpose="Fra naturproblem til plan, udførelse, vurdering og dokumentation. De eksisterende værktøjer er samlet her sammen med de funktioner, der fortsat skal udvikles."
-        output="En fælles indgang til programmet med tydelig forskel på eksisterende visninger og planlagte funktioner."
-      />
-      <div className="flex flex-wrap gap-2" aria-label="Vælg programkort">
-        <button
-          type="button"
-          className={button}
-          aria-pressed={mode === "program"}
-          onClick={() => (onModeChange ?? setMode)("program")}
-        >
-          Hele Freyra
-        </button>
-        <button
-          type="button"
-          className={button}
-          aria-pressed={mode === "skyhost"}
-          onClick={() => (onModeChange ?? setMode)("skyhost")}
-        >
-          Skyhosts ti jobområder
-        </button>
-      </div>
       <p className="text-sm">
-        {projectName ? (
+        {projectId && projectName ? (
           <>
-            Valgt naturprojekt: <strong>{projectName}</strong>. Projektværktøjer åbnes herfra på
-            dette projekt.
+            Valgt naturprojekt er <strong>{projectName}</strong>.{" "}
+            <Link to="/select" className="font-medium text-primary underline">
+              Skift projekt
+            </Link>
           </>
         ) : (
-          <>
-            Vælg et naturprojekt for at åbne dets værktøjer. Fagmoduler vælger deres eget projekt.
-          </>
+          "Vælg et værktøj først. Hvis det kræver en sag, kan du vælge den bagefter."
         )}
-      </p>
-      <p className="text-sm text-muted-foreground">
-        En eksisterende visning er ikke en godkendelse af data eller et løfte om fuld
-        Skyhost-funktionalitet. Adgang og kildestatus kontrolleres i det enkelte arbejdsrum.
       </p>
       {mode === "program" ? (
         <>
-          <div className="grid gap-3 sm:grid-cols-3">
-            <label className="grid gap-1 text-sm font-medium">
+          <div
+            role="search"
+            aria-label="Find funktion"
+            className="grid gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)]"
+          >
+            <label className="grid min-w-0 gap-1 text-sm font-medium sm:col-span-2 lg:col-span-1">
               Søg efter en funktion
-              <input
-                className={control}
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                type="search"
-                placeholder="Fx fotos, timer eller rapport"
-              />
+              <span className="relative min-w-0">
+                <Search
+                  aria-hidden="true"
+                  size={18}
+                  className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground"
+                />
+                <input
+                  className={control + " pl-10"}
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  type="search"
+                  placeholder="Fx ugeplan, vandløb eller fotos"
+                />
+              </span>
             </label>
-            <label className="grid gap-1 text-sm font-medium">
+            <label className="grid min-w-0 gap-1 text-sm font-medium">
               Arbejdsområde
               <select
                 aria-label="Arbejdsområde"
@@ -125,7 +137,7 @@ export function ProgramMap({
                 ))}
               </select>
             </label>
-            <label className="grid gap-1 text-sm font-medium">
+            <label className="grid min-w-0 gap-1 text-sm font-medium">
               Vis funktioner
               <select
                 aria-label="Vis funktioner"
@@ -134,7 +146,7 @@ export function ProgramMap({
                 onChange={(e) => setStatus(e.target.value)}
               >
                 <option value="all">Alle funktioner</option>
-                <option value="built">Byggede og delvist byggede funktioner</option>
+                <option value="built">Kan åbnes</option>
                 {Object.entries(statusLabels).map(([value, label]) => (
                   <option key={value} value={value}>
                     {label}
@@ -143,12 +155,25 @@ export function ProgramMap({
               </select>
             </label>
           </div>
-          <p role="status" className="text-sm">
-            Fundne punkter: {visible.length}.
-          </p>
+          <div className="flex min-h-11 flex-wrap items-center justify-between gap-2 text-sm">
+            <p role="status">
+              <strong>
+                {visible.length} {visible.length === 1 ? "funktion" : "funktioner"}
+              </strong>
+              <span className="text-muted-foreground"> · Adgang kontrolleres i hvert værktøj.</span>
+            </p>
+            {(query || area !== "all" || status !== "built") && (
+              <button type="button" className={button} onClick={reset}>
+                Nulstil søgning og filtre
+              </button>
+            )}
+          </div>
           {!visible.length && (
             <div className="space-y-3">
-              <p>Ingen funktioner matcher søgningen.</p>
+              <p>
+                Ingen funktioner matcher søgningen. Prøv et andet ord, eller medtag planlagte
+                funktioner.
+              </p>
               <button
                 className={button}
                 onClick={() => {
@@ -168,15 +193,17 @@ export function ProgramMap({
               <details
                 key={`${a.id}:${term}:${area}:${status}`}
                 open={!!term || area !== "all" || (status !== "all" && status !== "built")}
-                className="border-t pt-3"
+                className="rounded-xl border bg-card px-4"
               >
-                <summary className="min-h-11 cursor-pointer py-3 text-lg font-semibold">
+                <summary
+                  className={`min-h-11 cursor-pointer py-3 text-base font-semibold ${focus}`}
+                >
                   {a.label}{" "}
                   <span className="text-sm font-normal text-muted-foreground">
                     ({items.length})
                   </span>
                 </summary>
-                <div className="mt-3 grid gap-3 md:grid-cols-2">
+                <div className="divide-y border-t">
                   {items.map((item) => (
                     <FeatureCard key={item.id} item={item} projectId={projectId} />
                   ))}
@@ -184,12 +211,13 @@ export function ProgramMap({
               </details>
             );
           })}
+          <ProjectManagementLinks />
         </>
       ) : (
         <section aria-label="Skyhost-jobkortets funktioner" className="space-y-4">
           <p className="text-sm">
             De ti områder følger den eksisterende Skyhost-kortlægning. Her ser du deres plads i
-            Freyra og det konkrete restarbejde.
+            GoFreyra og det konkrete restarbejde.
           </p>
           <ol className="grid gap-3 md:grid-cols-2">
             {SKYHOST_JOB_AREAS.map((a, i) => (
@@ -219,15 +247,18 @@ export function ProgramMap({
 }
 function FeatureCard({ item, projectId }: { item: ProgramFeature; projectId?: string }) {
   return (
-    <article className="flex min-w-0 flex-col gap-3 rounded-xl border bg-card p-4">
-      <p className="text-xs font-medium text-muted-foreground">{statusLabels[item.status]}</p>
-      <h3 className="font-semibold">{item.title}</h3>
-      <p className="text-sm leading-6">{item.purpose}</p>
-      <p className="border-t pt-3 text-sm leading-6">
-        <strong>Det får du: </strong>
-        {item.output}
-      </p>
-      <div className="mt-auto">
+    <article className="grid min-w-0 items-center gap-3 py-4 lg:grid-cols-[minmax(0,1fr)_minmax(12rem,30%)]">
+      <div>
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <h2 className="font-semibold">{item.title}</h2>
+          <span className="text-xs font-medium text-muted-foreground">
+            {statusLabels[item.status]}
+          </span>
+        </div>
+        <p className="mt-1 text-sm leading-6">{item.purpose}</p>
+        <p className="text-sm leading-6 text-muted-foreground">{item.output}</p>
+      </div>
+      <div className="lg:text-right">
         <FeatureAction item={item} projectId={projectId} />
       </div>
     </article>
@@ -242,14 +273,12 @@ function FeatureAction({ item, projectId }: { item: ProgramFeature; projectId?: 
         åbnes.
       </p>
     );
-  const needsProject = item.destination?.kind === "project" && !projectId;
+  const needsProject =
+    "tool" in link.search ||
+    (item.destination?.kind === "route" && item.destination.selectAt === link.to);
   return (
-    <Link to={link.to} search={link.search} className={button}>
-      {needsProject
-        ? `Vælg projekt til ${item.title}`
-        : item.destination?.kind === "route" && item.destination.selectAt
-          ? `Vælg projekt til ${item.title}`
-          : `Åbn ${item.title}`}
+    <Link to={link.to} search={link.search} className={button + " text-primary"}>
+      {needsProject ? `Vælg projekt til ${item.title}` : `Åbn ${item.title}`}
     </Link>
   );
 }

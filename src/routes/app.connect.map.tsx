@@ -40,7 +40,7 @@ const SKALLEBAEK_SLUG = "skallebaek-biodiversity-pilot";
 const NO_DRONE_UPLOAD_POINTS: DroneUploadMapPoint[] = [];
 
 function Page() {
-  const { user, currentOrg, loading, refreshing } = useAuth();
+  const { user, currentOrg, currentProject, loading, refreshing } = useAuth();
   const projectsQuery = useQuery({
     queryKey: ["projects", user?.id, currentOrg?.id],
     queryFn: () => getProjects(currentOrg!.id),
@@ -60,7 +60,7 @@ function Page() {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   useEffect(() => {
     setSelectedId(null);
-  }, [user?.id, currentOrg?.id]);
+  }, [user?.id, currentOrg?.id, currentProject?.id]);
   const [isExportingGeoJSON, setIsExportingGeoJSON] = useState(false);
   const [isExportingCsv, setIsExportingCsv] = useState(false);
   const [geoJSONExportError, setGeoJSONExportError] = useState<string | null>(null);
@@ -70,12 +70,13 @@ function Page() {
   const project = useMemo(() => {
     if (!projects.length) return null;
     if (selectedId) return projects.find((p) => p.id === selectedId) ?? null;
+    if (currentProject) return projects.find((p) => p.id === currentProject.id) ?? null;
     return (
       projects.find((p) => p.slug === SKALLEBAEK_SLUG) ??
       projects.find((p) => p.geometry_centroid_lat && p.geometry_centroid_lng) ??
       projects[0]
     );
-  }, [projects, selectedId]);
+  }, [projects, selectedId, currentProject]);
 
   const droneUploadMapQuery = useQuery({
     queryKey: ["drone-upload-map-overview", project?.id],

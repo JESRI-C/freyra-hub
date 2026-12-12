@@ -67,6 +67,10 @@ CREATE FUNCTION pg_temp.page(
         status_filter,assignment_filter,pg_temp.k(assignee),search_term,due_from,due_through,NULL,size,NULL) initial(first_page)
     )END)) result(value)
 $$;
+CREATE FUNCTION pg_temp.dashboard(s text DEFAULT 'all',o text DEFAULT 'priority',
+  a uuid DEFAULT NULL,t text DEFAULT NULL) RETURNS jsonb LANGUAGE sql STABLE AS $$
+  SELECT * FROM public.list_dashboard_work_orders(pg_temp.k(11),NULL,s,'all',NULL,'',NULL,NULL,a,2,t,o)
+$$;
 CREATE FUNCTION pg_temp.item(a integer) RETURNS jsonb LANGUAGE sql AS $$
   SELECT value FROM jsonb_array_elements(pg_temp.page()->'items') item(value)
   WHERE value->>'action_id'=pg_temp.k(a)::text
@@ -136,6 +140,17 @@ SELECT lives_ok($$SELECT pg_temp.state(41,1,541,'transition','cancelled','{"reas
 SELECT lives_ok($$SELECT * FROM public.save_work_order_access(pg_temp.k(32),pg_temp.k(11),pg_temp.k(21),pg_temp.k(7),0,true,false,true,'Synthetic scoped professional review',pg_temp.k(632))$$,'review capability remains task-scoped');
 
 SELECT is(jsonb_array_length(pg_temp.page()->'items'),10,'manager sees ordinary actions in both managed projects including no-plan legacy actions');
+-- Reuse the same memberships, row policies, data and current actor as the planner.
+SELECT is(pg_temp.dashboard()->'totals',pg_temp.page()->'totals','dashboard counts share the manager scope');
+SELECT is(pg_temp.dashboard()->'laneTotals',pg_temp.page()->'laneTotals','each dashboard job is counted in exactly one lane');
+SELECT is(jsonb_array_length(pg_temp.dashboard()->'items'),3,'dashboard includes only a page and its sentinel');
+SELECT is(pg_temp.dashboard()->>'basisToken',pg_temp.dashboard('waiting')->>'basisToken','status tabs have a common basis');
+SELECT isnt(pg_temp.dashboard()->>'selectionToken',pg_temp.dashboard('waiting')->>'selectionToken','cursor token binds status');
+SELECT is(pg_temp.dashboard('all','priority',(pg_temp.dashboard()->'items'->1->>'action_id')::uuid,
+  pg_temp.dashboard()->>'selectionToken')->'items'->0,pg_temp.dashboard()->'items'->2,'next dashboard page starts on the prior sentinel');
+SELECT throws_ok($$SELECT pg_temp.dashboard('all','deadline',(pg_temp.dashboard()->'items'->1->>'action_id')::uuid,
+  pg_temp.dashboard()->>'selectionToken')$$,'PT409',NULL,'dashboard cursor cannot cross sort orders');
+SELECT throws_ok($$SELECT * FROM public.list_dashboard_work_orders(pg_temp.k(11),pg_temp.k(23),'all','all',NULL,'',NULL,NULL,NULL,2,NULL,'priority')$$,'42501',NULL,'dashboard refuses unauthorized project');
 SELECT is(jsonb_array_length(pg_temp.page()->'projects'),3,'catalog includes the empty managed project and excludes unauthorized projects');
 SELECT is(jsonb_array_length(pg_temp.page()->'assignees'),2,'assignee catalog includes candidates independently of page filters');
 SELECT is(pg_temp.item(31)->'initialized','false'::jsonb,'uninitialized action remains visible');
@@ -240,6 +255,7 @@ SELECT set_config('request.jwt.claim.sub',pg_temp.k(2)::text,true);
 SELECT lives_ok($$SELECT * FROM public.claim_work_order_pool(pg_temp.k(33),pg_temp.k(11),pg_temp.k(21),1,
   (SELECT id FROM public.work_order_plan_versions WHERE action_id=pg_temp.k(33)),pg_temp.k(733))$$,'ordinary field worker claims the pool through existing endpoint');
 SELECT throws_ok($$SELECT pg_temp.page()$$,'42501',NULL,'field account cannot open manager queue');
+SELECT throws_ok($$SELECT pg_temp.dashboard()$$,'42501',NULL,'field account cannot open manager dashboard');
 SELECT set_config('request.jwt.claim.sub',pg_temp.k(3)::text,true);
 SELECT throws_ok($$SELECT pg_temp.page()$$,'42501',NULL,'viewer cannot use forged user metadata to open manager queue');
 SELECT set_config('request.jwt.claim.sub',pg_temp.k(4)::text,true);

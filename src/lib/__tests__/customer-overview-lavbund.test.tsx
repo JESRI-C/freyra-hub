@@ -14,14 +14,17 @@ const state = vi.hoisted(() => ({
   queryFn: null as (() => Promise<unknown>) | null,
   enabled: false,
   organizationId: "org-a" as string | null,
+  actorId: "user-a",
   offlineDemo: false,
   overview: vi.fn(),
 }));
 vi.mock("@/lib/auth", () => ({
   useAuth: () => ({
+    user: { id: state.actorId },
     currentOrg: state.organizationId ? { id: state.organizationId, name: "Haderslev" } : null,
   }),
 }));
+vi.mock("@/components/project/ManagerDashboard", () => ({ ManagerDashboard: () => null }));
 vi.mock("@/lib/data-mode", () => ({
   get isDemoDataEnabled() {
     return state.offlineDemo;
@@ -62,6 +65,7 @@ beforeEach(() => {
   state.queryFn = null;
   state.enabled = false;
   state.organizationId = "org-a";
+  state.actorId = "user-a";
   state.offlineDemo = false;
   state.overview.mockReset().mockResolvedValue(null);
 });
@@ -70,7 +74,10 @@ describe("customer overview Lavbund data state", () => {
   it("does not invent a Lavbund portfolio when no data exists", () => {
     const html = renderOverview();
     expect(html).not.toContain("LavbundsMRV");
-    expect(state.queryKey).toEqual(["lavbund", "overblik", "org-a"]);
+    expect(state.queryKey).toEqual(["lavbund", "overblik", "org-a", "user-a"]);
+    state.actorId = "user-b";
+    renderOverview();
+    expect(state.queryKey).toEqual(["lavbund", "overblik", "org-a", "user-b"]);
   });
 
   it("shows a source error and suppresses previously cached figures on failed refresh", () => {
@@ -114,7 +121,7 @@ describe("customer overview Lavbund data state", () => {
     state.organizationId = "org-b";
     renderOverview();
     await state.queryFn!();
-    expect(state.queryKey).toEqual(["lavbund", "overblik", "org-b"]);
+    expect(state.queryKey).toEqual(["lavbund", "overblik", "org-b", "user-a"]);
     expect(state.overview).toHaveBeenLastCalledWith("org-b");
   });
 

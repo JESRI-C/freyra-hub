@@ -252,7 +252,7 @@ async function switchAccountsWithPendingDrafts(
   await context.setOffline(false);
   await expect.poll(() => page.evaluate(() => navigator.onLine)).toBe(true);
   await signOut();
-  await login(page, data.field, data.organization);
+  await login(page, data.field, data.organization, "Mine opgaver");
   await page.goto(fieldPage);
   await expect(prepare).toBeEnabled();
   await expect(queue).toHaveCount(0);
@@ -443,8 +443,7 @@ test("employee corrects a returned job from the map and a separate manager appro
   await page.route("https://*.tile.openstreetmap.org/**", (route) =>
     route.fulfill({ status: 200, contentType: "image/png", body: tile }),
   );
-  await login(page, data.field, data.organization);
-  await page.goto("/opgaver");
+  await login(page, data.field, data.organization, "Mine opgaver");
   await page.getByRole("button", { name: "Kort", exact: true }).click();
   const map = page.getByRole("region", { name: "Kort over mine opgaver", exact: true });
   await expect(map).toContainText("2 af 2 indlæste opgaver har kortposition");
@@ -816,12 +815,22 @@ test("employee corrects a returned job from the map and a separate manager appro
     const leader = await leaderContext.newPage();
     leader.on("pageerror", (error) => errors.push(error.message));
     await login(leader, data.manager, data.organization);
-    const reviewUrl = `/app/projects/${projectId}?tab=handlinger&task=${actionId}&work=submission`;
+    const submitted = leader.getByRole("button", { name: /Til gennemgang$/ });
+    await expect(submitted).toHaveAccessibleName(/^1\s+Til gennemgang$/);
+    await submitted.click();
+    const review = leader.getByRole("link", { name: "Syntetisk dokumentationsjob", exact: true });
+    await review.click();
+    await expect(leader).toHaveURL(
+      (url) =>
+        url.pathname === `/app/projects/${projectId}` &&
+        url.searchParams.get("tab") === "handlinger" &&
+        url.searchParams.get("task") === actionId &&
+        url.searchParams.get("work") === "submission",
+    );
     const returnReason =
       "Tilføj et særskilt originalfoto fra stedkontrollen, så begge jobkort er dokumenteret.";
     const correctedEvidence =
       "Det nye originalfoto dokumenterer den syntetiske stedkontrol i jobkortet.";
-    await leader.goto(reviewUrl);
     const manager = await localActor(data, data.manager);
     try {
       const received = await manager.storage
@@ -845,6 +854,18 @@ test("employee corrects a returned job from the map and a separate manager appro
     await expect(
       leader.getByRole("button", { name: "Godkend denne aflevering", exact: true }),
     ).toHaveCount(0);
+    await leader
+      .getByRole("navigation", { name: "Hovedmenu" })
+      .getByRole("link", { name: "I dag", exact: true })
+      .click();
+    await expect(leader.getByRole("combobox", { name: "Jobstatus", exact: true })).toHaveValue(
+      "submitted",
+    );
+    await expect(submitted).toHaveAccessibleName(/^0\s+Til gennemgang$/);
+    await expect(review).toHaveCount(0);
+    await expect(
+      leader.getByRole("status").filter({ hasText: /vises ikke med det valgte filter/ }),
+    ).toBeVisible();
 
     task = await myJob(page, actionId);
     await task.getByRole("button", { name: "Gå til aflevering", exact: true }).click();
@@ -970,6 +991,14 @@ test("employee corrects a returned job from the map and a separate manager appro
     await task.getByRole("button", { name: "Gem afleveringshandling", exact: true }).click();
     await expect(task).toContainText("Afleveret");
 
+    await leader.reload();
+    await expect(submitted).toHaveAccessibleName(/^1\s+Til gennemgang$/);
+    await expect(submitted).toHaveAttribute("aria-pressed", "true");
+    await review.click();
+    await expect(leader).toHaveURL(
+      (url) =>
+        url.searchParams.get("task") === actionId && url.searchParams.get("work") === "submission",
+    );
     await leader.reload();
     await leader.getByRole("button", { name: "Godkend denne aflevering", exact: true }).click();
     await expect(

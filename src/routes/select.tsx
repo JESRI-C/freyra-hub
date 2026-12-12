@@ -16,6 +16,7 @@ import {
   FolderTree,
 } from "lucide-react";
 import { useAuth } from "@/lib/auth";
+import { workspaceStart } from "@/lib/workspace-start";
 import { supabase } from "@/integrations/supabase/client";
 
 export const Route = createFileRoute("/select")({
@@ -193,7 +194,7 @@ function SelectPage() {
                   onClick={() => {
                     selectOrg(org.id);
                     selectProject("");
-                    navigate({ to: "/app/overview" });
+                    navigate({ to: workspaceStart(org) });
                   }}
                   className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-primary text-primary-foreground px-3 py-2 text-sm font-medium hover:opacity-90"
                 >

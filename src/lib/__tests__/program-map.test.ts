@@ -8,6 +8,7 @@ import {
   programFeatureLink,
   programFeatureMatches,
   programPageGuide,
+  projectToolById,
   projectToolGuide,
 } from "../program-map";
 import { PROJECT_AREAS } from "../project-navigation";
@@ -76,14 +77,91 @@ describe("program map destinations", () => {
   });
   it("requires a selection instead of using a nature-project ID for another domain", () => {
     for (const route of PROGRAM_PAGES.filter(
-      (f) => f.destination?.kind === "route" && f.destination.selectAt,
+      (f) =>
+        f.destination?.kind === "route" &&
+        f.destination.selectAt &&
+        f.destination.selectAt !== "/app/projects",
     )) {
       const link = programFeatureLink(route, "nature-project");
       expect(link?.to).not.toContain("nature-project");
       expect(link?.to).not.toContain("$");
     }
     const task = PROGRAM_FEATURES.find((f) => f.id === "work:submission")!;
-    expect(programFeatureLink(task)).toEqual({ to: "/app/projects", search: {} });
+    expect(programFeatureLink(task)).toEqual({
+      to: "/app/projects",
+      search: { tool: "work:submission" },
+    });
+  });
+  it("preserves every registered project tool across selection without passing a job, person or search", () => {
+    const projectTools = PROGRAM_FEATURES.filter(
+      (f) =>
+        f.destination?.kind === "project" ||
+        (f.destination?.kind === "route" && f.destination.selectAt === "/app/projects"),
+    );
+    expect(projectTools.length).toBeGreaterThanOrEqual(30);
+    for (const feature of projectTools) {
+      const picker = programFeatureLink(feature, undefined, { task: "unrelated", round: "old" });
+      expect(picker).toEqual({ to: "/app/projects", search: { tool: feature.id } });
+      const tool = projectToolById(picker?.search.tool);
+      expect(tool).toBe(feature);
+      const chosen = programFeatureLink(tool!, "project-a");
+      expect(chosen?.to).not.toBe("/app/projects");
+      expect(chosen?.to).not.toContain("$");
+      expect(chosen?.search).not.toHaveProperty("tool");
+      expect(JSON.stringify(chosen)).toContain("project-a");
+    }
+  });
+  it.each([
+    undefined,
+    null,
+    {},
+    ["tab:medier"],
+    "//external",
+    "tab:medier&task=bad",
+    "__proto__",
+    "/app/settings",
+    "/app/development",
+    "/app/lavbund/$projektId",
+    "planned:booking",
+    "integration:drone-processing",
+    "work:planning",
+  ])("rejects unrelated case picker input %j", (id) => {
+    expect(projectToolById(id)).toBeUndefined();
+  });
+  it.each([
+    ["kunder", "planned:customers", "/app/work-orders", { view: "customers" }],
+    ["ugeplan", "work:planning", "/app/work-orders", { view: "planning" }],
+    ["job på kort", "work:map", "/app/work-orders", { view: "map" }],
+    ["kort og fotos", "work:map", "/app/work-orders", { view: "map" }],
+    ["kort og fotos", "tab:medier", "/app/projects/abc", { tab: "medier" }],
+    [
+      "materialer",
+      "planned:materials",
+      "/app/projects/abc",
+      { tab: "handlinger", work: "execution" },
+    ],
+    ["materialer", "/opgaver", "/opgaver", {}],
+    [
+      "booking af ressourcer",
+      "work:project-bookings",
+      "/app/projects/abc",
+      { tab: "handlinger", taskList: "bookings" },
+    ],
+    ["vandløb", "integration:watercourse", "/app/projects/abc", { step: "gennemgang" }],
+    [
+      "vandløb",
+      "integration:watercourse-observations",
+      "/app/projects/abc",
+      { step: "gennemgang" },
+    ],
+    ["artsgenkendelse", "integration:species", "/app/connect/map", {}],
+    ["AI-rapportudkast", "integration:report-draft", "/app/reports/library", { project: "abc" }],
+    ["projektområde", "/app/projects/geometry/$slug", "/app/projects/geometry/abc", {}],
+    ["geodatakort", "/app/projects/map/$slug", "/app/projects/map/abc", {}],
+  ] as const)("locates %s and opens %s", (term, id, to, search) => {
+    const feature = PROGRAM_FEATURES.find((f) => f.id === id)!;
+    expect(programFeatureMatches(feature, term)).toBe(true);
+    expect(programFeatureLink(feature, "abc")).toEqual({ to, search });
   });
   it("opens planning tools on the project list without retaining a selected task", () => {
     for (const view of ["calendar", "schedule"] as const) {
@@ -104,7 +182,9 @@ describe("program map destinations", () => {
     expect(PROGRAM_FEATURES.find((item) => item.id === "planned:capacity")?.status).toBe("planned");
   });
   it("never turns a planned capability into an active link", () => {
-    for (const feature of PROGRAM_FEATURES.filter((f) => f.status === "planned"))
+    for (const feature of PROGRAM_FEATURES.filter(
+      (f) => f.status === "planned" || f.status === "unlinked",
+    ))
       expect(programFeatureLink(feature, "project-a")).toBeUndefined();
   });
 });

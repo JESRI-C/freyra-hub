@@ -113,7 +113,8 @@ export function ProjectPhotoAtlas({
     setSelected(sources.data[0]?.id ?? "");
   }, [sources.isSuccess, sources.isFetching, sources.data, requested, selected]);
   useEffect(() => {
-    if (selected) onRemember?.({ source: selected, search, watercourse, date, section, lastId, limit });
+    if (selected)
+      onRemember?.({ source: selected, search, watercourse, date, section, lastId, limit });
   }, [selected, search, watercourse, date, section, lastId, limit, onRemember]);
   const atlas = useQuery({
     queryKey: ["photo-atlas", scope.organizationId, scope.projectId, selected],
@@ -165,7 +166,7 @@ export function ProjectPhotoAtlas({
     const frame = requestAnimationFrame(() => {
       const target = lastButton.current ?? summary.current;
       target?.focus({ preventScroll: true });
-      target?.scrollIntoView({ block: "nearest" });
+      target?.scrollIntoView?.({ block: "nearest" });
       setFocusId(null);
     });
     return () => cancelAnimationFrame(frame);
@@ -537,14 +538,22 @@ export function ProjectPhotoAtlas({
                     <ul>
                       {cursor.missing.slice(0, missingLimit).map((photo) => (
                         <li key={photo.id}>
-                          <button type="button" className={button} onClick={() => openPhoto(photo.id)}>
+                          <button
+                            type="button"
+                            className={button}
+                            onClick={() => openPhoto(photo.id)}
+                          >
                             {photo.id} · {photoDateLabel(photo)}
                           </button>
                         </li>
                       ))}
                     </ul>
                     {cursor.missing.length > missingLimit && (
-                      <button type="button" className={button} onClick={() => setMissingLimit(missingLimit + 24)}>
+                      <button
+                        type="button"
+                        className={button}
+                        onClick={() => setMissingLimit(missingLimit + 24)}
+                      >
                         Vis flere uden placering
                       </button>
                     )}

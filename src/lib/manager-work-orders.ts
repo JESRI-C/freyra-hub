@@ -51,6 +51,7 @@ export function emptyManagerWorkOrderFilters(): ManagerWorkOrderFilters {
 
 export const ManagerWorkOrderInputSchema = z
   .object({
+    order: z.enum(["priority", "deadline", "title"]).optional(),
     organizationId: uuid,
     expectedActorId: uuid,
     filters: ManagerWorkOrderFiltersSchema,
@@ -265,7 +266,16 @@ export const ManagerWorkOrderReceiptSchema = z
     selectionToken: z.string().regex(/^[0-9a-f]{64}$/),
   })
   .strict();
+// The dashboard sorts before paging. The cursor remains an action id, but its
+// position in this specific snapshot replaces UUID comparison.
+export const DashboardReceiptSchema = ManagerWorkOrderReceiptSchema.extend({
+  order: z.enum(["priority", "deadline", "title"]),
+  basisToken: z.string().regex(/^[0-9a-f]{64}$/),
+  after: actionId.nullable(),
+  offset: count,
+});
 export type ManagerWorkOrderPage = {
+  basisToken?: string;
   items: ManagerWorkOrder[];
   projects: z.infer<typeof ManagerWorkOrderOptionSchema>[];
   assignees: z.infer<typeof ManagerWorkOrderOptionSchema>[];
