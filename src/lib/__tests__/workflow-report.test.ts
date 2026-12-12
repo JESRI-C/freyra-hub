@@ -249,6 +249,46 @@ describe("frozen workflow report", () => {
       expect(file.bytes).toBe(data.length);
     }
   });
+  it("keeps the approved revision intact when the caller moves to another job during export", async () => {
+    const report = fixture();
+    delete report.content.workflowSnapshot;
+    report.content.workOrderApproval = {
+      actionId: uuid(41),
+      submissionId: uuid(42),
+      submissionVersion: 2,
+      reviewId: uuid(43),
+      basisHash: "a".repeat(64),
+      executionRevisionId: uuid(44),
+      executionDataBasis: "synthetic",
+    };
+    const photo = Uint8Array.of(255, 216, 255, 217);
+    const sum = Buffer.from(await crypto.subtle.digest("SHA-256", photo)).toString("hex");
+    const id = uuid(45);
+    report.content.sources[0].id = "task-original:" + id;
+    report.content.sources[0].checksum = sum;
+    report.content.sections[0].sourceIds = [report.content.sources[0].id];
+    const original = structuredClone(report);
+    const sign = async () => ({ url: "https://example.test/fixture", sha256: sum });
+    vi.stubGlobal(
+      "fetch",
+      async () => new Response(photo, { headers: { "content-type": "image/jpeg" } }),
+    );
+    try {
+      const pending = buildWorkOrderReportPackage(report, sign);
+      report.content.title = "Different job";
+      report.content.workOrderApproval.actionId = uuid(51);
+      report.content.sections[0].text = "A later correction";
+      report.content.sources[0].title = "Different photo";
+      const exported = files(await pending);
+      const expected = files(await buildWorkOrderReportPackage(original, sign));
+      expect(Object.keys(exported)).toEqual(Object.keys(expected));
+      for (const name of Object.keys(expected)) {
+        expect(Buffer.from(exported[name]).equals(expected[name]), name).toBe(true);
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
   it("includes only verified originals and refuses a mismatch or oversized download", async () => {
     const report = fixture();
     delete report.content.workflowSnapshot;

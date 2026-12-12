@@ -29,9 +29,11 @@ const originalExtensions: Record<string, string> = {
 };
 
 export async function buildWorkOrderReportPackage(
-  revision: ReportRevision,
+  selectedRevision: ReportRevision,
   signOriginal?: (id: string) => Promise<{ url: string; sha256: string }>,
 ) {
+  // Freeze the selected report before validation and any asynchronous file downloads.
+  const revision = structuredClone(selectedRevision);
   checkWorkOrderExport(revision);
   const approval = revision.content.workOrderApproval;
   if (!approval) throw new Error("Rapporten mangler en fastholdt faglig godkendelse.");

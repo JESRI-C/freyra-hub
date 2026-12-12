@@ -92,6 +92,47 @@ afterEach(() => {
   vi.useRealTimers();
 });
 describe("offline synchronization", () => {
+  it.each(["offline", "switched", "aborted"] as const)(
+    "keeps the original and postpones upload if %s while reading the photo",
+    async (interruption) => {
+      const f = await fixture(),
+        factory = new IDBFactory(),
+        first = await openFieldOfflineStore(factory),
+        deps = dependencies(),
+        controller = new AbortController();
+      await first.enqueue(f.item, f.blob);
+      const original = first.original.bind(first);
+      vi.spyOn(first, "original").mockImplementationOnce(async (actorId, id) => {
+        const blob = await original(actorId, id);
+        if (interruption === "offline") deps.online = () => false;
+        if (interruption === "switched") deps.isCurrent = () => false;
+        if (interruption === "aborted") controller.abort();
+        return blob;
+      });
+      await drainFieldOfflineQueue(first, actor, deps, controller.signal);
+      first.close();
+      expect(deps.sendPhoto).not.toHaveBeenCalled();
+
+      const reopened = await openFieldOfflineStore(factory);
+      try {
+        const [saved] = await reopened.items(actor);
+        expect(saved).toMatchObject({ id: f.item.id, state: "retry", leaseId: null });
+        expect(await (await reopened.original(actor, f.item.id))?.text()).toBe(
+          "untouched original",
+        );
+        vi.spyOn(Date, "now").mockReturnValue(saved.nextAttemptAt + 1);
+        const retry = dependencies();
+        retry.sendPhoto = vi.fn(async () => f.result);
+        expect(
+          await drainFieldOfflineQueue(reopened, actor, retry, new AbortController().signal),
+        ).toBe(1);
+        expect(retry.sendPhoto).toHaveBeenCalledTimes(1);
+        expect(await reopened.original(actor, f.item.id)).toBeNull();
+      } finally {
+        reopened.close();
+      }
+    },
+  );
   it("releases a hung authorization attempt to a bounded retry without sending bytes", async () => {
     const f = await fixture(),
       store = await openFieldOfflineStore(new IDBFactory()),

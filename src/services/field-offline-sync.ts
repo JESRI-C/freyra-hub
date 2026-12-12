@@ -57,6 +57,10 @@ export async function drainFieldOfflineQueue(
     const abort = () => transfer.abort();
     outerSignal.addEventListener("abort", abort, { once: true });
     if (outerSignal.aborted) transfer.abort();
+    const ensureReady = () => {
+      if (transfer.signal.aborted || !deps.isCurrent() || !deps.online())
+        throw new OfflineSyncError("retry");
+    };
     const heartbeat = setInterval(() => {
       void store
         .renew(actorId, item.id, leaseId)
@@ -66,9 +70,9 @@ export async function drainFieldOfflineQueue(
         .catch(abort);
     }, 20_000);
     try {
+      ensureReady();
       await within(deps.authorize(actorId, item.projectId), transfer.signal, 20_000);
-      if (!deps.isCurrent() || outerSignal.aborted || transfer.signal.aborted)
-        throw new OfflineSyncError("retry");
+      ensureReady();
       let result: unknown;
       if (item.kind === "photo") {
         const blob = await store.original(actorId, item.id);
@@ -78,6 +82,8 @@ export async function drainFieldOfflineQueue(
           (await sha256(blob)) !== item.payload.sha256
         )
           throw new OfflineSyncError("blocked");
+        // The account or connectivity may have changed during the local read and checksum.
+        ensureReady();
         const file = new File([blob], item.payload.originalName, {
           type: item.payload.mimeType,
           lastModified: item.fileLastModified,
