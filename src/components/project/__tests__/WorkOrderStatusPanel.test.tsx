@@ -187,8 +187,9 @@ afterEach(async () => {
   host.remove();
 });
 describe("mobile operation status and canonical logbook", () => {
-  it("makes the actor's job-list projection stale after a successful status change without touching another actor's cache", async () => {
+  it("refreshes the actor's job list and the affected submission after a successful status change", async () => {
     cache.setQueryDefaults(["field-job-actions"], { gcTime: Infinity });
+    cache.setQueryDefaults(["work-order-submission"], { gcTime: Infinity });
     const ownKey = [
       "field-job-actions",
       actor,
@@ -201,6 +202,16 @@ describe("mobile operation status and canonical logbook", () => {
     ];
     cache.setQueryData(ownKey, [{ id: scope.actionId, status: "assigned" }]);
     cache.setQueryData(otherKey, [{ id: scope.actionId, status: "assigned" }]);
+    const submissionPrefix = [
+      "work-order-submission",
+      actor,
+      scope.organizationId,
+      scope.projectId,
+    ];
+    const submission = [...submissionPrefix, scope.actionId, "context"];
+    const review = [...submissionPrefix, scope.actionId, "review"];
+    const otherSubmission = [...submissionPrefix, id(91), "context"];
+    for (const key of [submission, review, otherSubmission]) cache.setQueryData(key, {});
     m.change.mockResolvedValue({});
     await render();
     await click("Sæt afventer");
@@ -210,6 +221,9 @@ describe("mobile operation status and canonical logbook", () => {
     expect(host.textContent).toContain("Din registrering er gemt som ny version");
     expect(cache.getQueryState(ownKey)?.isInvalidated).toBe(true);
     expect(cache.getQueryState(otherKey)?.isInvalidated).toBe(false);
+    expect(cache.getQueryState(submission)?.isInvalidated).toBe(true);
+    expect(cache.getQueryState(review)?.isInvalidated).toBe(true);
+    expect(cache.getQueryState(otherSubmission)?.isInvalidated).toBe(false);
   });
   it("offers the submission check when work has been confirmed performed", async () => {
     const onOpenSubmission = vi.fn();
