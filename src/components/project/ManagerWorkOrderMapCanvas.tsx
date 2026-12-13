@@ -83,7 +83,7 @@ export default function ManagerWorkOrderMapCanvas({
           const label = document.createElement("span");
           label.textContent = `${feature.title} · ${managerMapSourceLabel(feature.location)}`;
           L.polyline(
-            geometry.coordinates.map(([lng, lat]) => [lat, lng]),
+            geometry.coordinates.map(([lng, lat]): [number, number] => [lat, lng]),
             {
               color: feature.color,
               weight: feature.actionId === selectedActionId ? 6 : 3,

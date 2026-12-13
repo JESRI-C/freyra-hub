@@ -21,7 +21,7 @@ function upload(overrides: Partial<Upload> = {}): Upload {
     file_name: fileName,
     original_file_name: fileName,
     original_sha256: null,
-    original_validation: null,
+    original_validation: {},
     original_validation_sha256: null,
     mime_type: mimeType,
     file_size: fileSize,
