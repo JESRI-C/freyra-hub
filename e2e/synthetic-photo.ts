@@ -1,4 +1,19 @@
 import { deflateSync } from "node:zlib";
+import sharp from "sharp";
+
+// Generate two independent JPEGs locally. The first must cross a TUS chunk boundary.
+export async function syntheticFieldJpeg(kind: "overview" | "correction") {
+  const [width, height] = kind === "overview" ? [3840, 2160] : [2048, 1280];
+  const pixels = Buffer.alloc(width * height);
+  let seed = width;
+  for (let i = 0; i < pixels.length; i++) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    pixels[i] = seed >>> 24;
+  }
+  return sharp(pixels, { raw: { width, height, channels: 1 } })
+    .jpeg({ quality: 95 })
+    .toBuffer();
+}
 
 // A small generated color pattern: no customer image or camera metadata.
 export function syntheticPhoto(): Buffer {

@@ -11,6 +11,10 @@ import {
 } from "../report-export";
 import { buildWorkOrderReportPackage } from "../workflow-report-package";
 
+// These renderer fixtures predate the server connection. RPC and revocation
+// are tested with a stored version in report-evidence and job-report-export.
+vi.mock("@/services/verify-job-report", () => ({ recheckJobReport: vi.fn() }));
+
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 function legacyReport(): ReportRevision {
   return {
@@ -151,4 +155,88 @@ it("recreates a classified PDF with identical bytes in different local time zone
   const second = await generateReportFile(revision, "pdf");
   expect(first.bytes).toEqual(second.bytes);
   expect(first.checksum).toBe(second.checksum);
+});
+
+it.each(["before", "sign", "read", "digest"])(
+  "cancels the ZIP itself at %s on a scope change",
+  async (stage) => {
+    const controller = new AbortController();
+    const r = legacyReport();
+    const bytes = new TextEncoder().encode("synthetic-original");
+    const sha = (await import("node:crypto")).createHash("sha256").update(bytes).digest("hex");
+    r.content.sources[0].checksum = sha;
+    const sign = vi.fn(async () => {
+      if (stage === "sign") controller.abort();
+      return { url: "https://example.invalid/synthetic", sha256: sha };
+    });
+    const fetcher = vi.fn(async () => {
+      if (stage === "read") controller.abort();
+      return new Response(bytes);
+    });
+    vi.stubGlobal("fetch", fetcher);
+    const digest = crypto.subtle.digest.bind(crypto.subtle);
+    const spy = vi.spyOn(crypto.subtle, "digest").mockImplementation(async (algorithm, input) => {
+      const result = await digest(algorithm, input);
+      if (stage === "digest") controller.abort();
+      return result;
+    });
+    try {
+      if (stage === "before") controller.abort();
+      await expect(buildWorkOrderReportPackage(r, sign, controller.signal)).rejects.toMatchObject({
+        name: "AbortError",
+      });
+      if (stage === "before") expect(sign).not.toHaveBeenCalled();
+      if (stage === "before" || stage === "sign") expect(fetcher).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  },
+);
+it("blocks a serialised model reply inside an apparently reviewed section", async () => {
+  const r = legacyReport();
+  Object.assign(r.content.sections[0], {
+    reviewed: true,
+    text: JSON.stringify({ schema: "freyra.photo.v1", suggestion: "review", score: 1 }),
+  });
+  await expect(generateReportFile(r, "pdf")).rejects.toThrow(/modeldata/);
+  await expect(buildWorkOrderReportPackage(r)).rejects.toThrow(/modeldata/);
+});
+it("blocks model data on ordinary reports without an approval pin", async () => {
+  const r = legacyReport();
+  delete r.content.workOrderApproval;
+  Object.assign(r.content, { analysis: { schema: "freyra.photo.v1" } });
+  await expect(generateReportFile(r, "pdf")).rejects.toThrow(/modeldata/);
+});
+it("rejects a screening suggestion promoted into a finding", async () => {
+  const r = legacyReport();
+  Object.assign(r.content.sections[0], {
+    text: "Artsforslag: odder",
+    basis: "observed",
+    reviewed: true,
+  });
+  await expect(generateReportFile(r, "pdf")).rejects.toThrow(/artsforslag/i);
+  await expect(buildWorkOrderReportPackage(r)).rejects.toThrow(/artsforslag/i);
+});
+it("keeps a frozen package when the selected report changes during signing", async () => {
+  const r = legacyReport();
+  const bytes = new TextEncoder().encode("synthetic-original");
+  const sha = (await import("node:crypto")).createHash("sha256").update(bytes).digest("hex");
+  r.content.sources[0].checksum = sha;
+  const sign = async () => ({ url: "https://example.invalid/synthetic", sha256: sha });
+  vi.stubGlobal(
+    "fetch",
+    async () => new Response(bytes, { headers: { "content-type": "image/png" } }),
+  );
+  try {
+    const expected = await buildWorkOrderReportPackage(r, sign);
+    const pending = buildWorkOrderReportPackage(r, async () => {
+      r.content.title = "Another report";
+      r.report_id = id(30);
+      return sign();
+    });
+    expect(Buffer.compare(Buffer.from(await pending), Buffer.from(expected))).toBe(0);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

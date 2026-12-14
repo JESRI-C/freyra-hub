@@ -20,7 +20,9 @@ vi.mock("@/lib/survey-round.functions", () => ({
   listSurveyRounds: vi.fn(),
   getSurveyRoundAccess: vi.fn(),
 }));
-vi.mock("@/lib/auth", () => ({ useAuth: () => ({ user: null }) }));
+vi.mock("@/lib/auth", () => ({
+  useAuth: () => ({ user: { id: "reader" }, orgId: "test-org" }),
+}));
 vi.mock("@/lib/public-baseline.functions", () => ({
   createProjectBaseline: vi.fn(),
   getProjectBaseline: vi.fn(),
@@ -54,6 +56,7 @@ import { makeSnapshot } from "@/services/baseline/__tests__/public-baseline.fixt
 const project = {
   id: "10000000-0000-4000-8000-000000000001",
   name: "Pilot",
+  organization_id: "test-org",
   slug: "pilot",
   start_date: "2026-08-24",
   geometry_polygon: null,
@@ -97,6 +100,22 @@ describe("public baseline review panel", () => {
     expect(html).toContain("Kontrollér adgangen til sagen");
     expect(html).not.toContain("Adgang til denne version er tilbagekaldt");
     expect(html).not.toContain("Danske Stednavne");
+  });
+  it("removes cached source, date and selector when rechecking the version list fails", async () => {
+    state.snapshot = await makeSnapshot();
+    state.listError = new Error("403");
+    const html = renderToStaticMarkup(<PublicBaselinePanel project={project} />);
+    expect(html).toContain("Kontrollér adgangen til sagen");
+    expect(html).not.toContain("Danske Stednavne");
+    expect(html).not.toContain(state.snapshot.manifest.period.from);
+    expect(html).not.toContain("Gemt version");
+    expect(html).not.toContain("Version 1");
+  });
+  it("does not reuse a manifest belonging to another project", async () => {
+    state.snapshot = { ...(await makeSnapshot()), projectId: "other-project" };
+    const html = renderToStaticMarkup(<PublicBaselinePanel project={project} />);
+    expect(html).not.toContain("Danske Stednavne");
+    expect(html).not.toContain("Version 1");
   });
   it("does not substitute the latest cached baseline while the selected investigation is opening", async () => {
     state.snapshot = await makeSnapshot();

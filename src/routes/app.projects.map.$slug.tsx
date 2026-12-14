@@ -1,6 +1,8 @@
+import { ReachMap } from "@/components/maps/ReachMap";
+import { useAuth } from "@/lib/auth";
 import { createFileRoute, notFound, Link } from "@tanstack/react-router";
 import { useSuspenseQuery, useQuery } from "@tanstack/react-query";
-import { useState, useMemo } from "react";
+import { useState, useMemo, type ReactNode } from "react";
 import { ArrowLeft, Images, MapPin, ShieldAlert } from "lucide-react";
 import { getProjectBySlug } from "@/services/projects-service";
 import { resolveProjectGeometry } from "@/services/geo-service";
@@ -14,7 +16,7 @@ import {
   getProjectMetrics,
   type MapLayer,
 } from "@/services/geospatial-service";
-import { fetchAndIngestNatureGeo } from "@/lib/nature-geo.functions";
+import { fetchAndIngestNatureGeo, type NatureGeoResult } from "@/lib/nature-geo.functions";
 import { PublicNatureCandidatesStatus } from "@/components/maps/PublicNatureCandidatesStatus";
 import { getDroneUploadMapOverview } from "@/services/monitoring/drone-upload-map-service";
 import { LiveProjectMap } from "@/components/maps/LiveProjectMap";
@@ -49,10 +51,60 @@ export const Route = createFileRoute("/app/projects/map/$slug")({
 
 // ─── Page ─────────────────────────────────────────────────────────────────────
 
+function CurrentNature({
+  projectId,
+  polygon,
+  accessVerified,
+  children,
+}: {
+  projectId: string;
+  polygon: unknown;
+  accessVerified: boolean;
+  children: (result?: NatureGeoResult) => ReactNode;
+}) {
+  const { user, orgId } = useAuth();
+  const query = useQuery({
+    queryKey: ["nature-geo", projectId, polygon, user?.id, orgId],
+    queryFn: () => fetchAndIngestNatureGeo({ data: { projectId } }),
+    enabled: accessVerified,
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+    refetchOnMount: "always",
+  });
+  const result =
+    accessVerified &&
+    query.isSuccess &&
+    query.isFetchedAfterMount &&
+    !query.isPlaceholderData &&
+    query.fetchStatus === "idle"
+      ? query.data
+      : undefined;
+  const drawable =
+    result?.mode === "live" && result.status === "partial" && result.provenance && !result.error;
+  return (
+    <>
+      {children(drawable ? result : undefined)}
+      {accessVerified && (
+        <PublicNatureCandidatesStatus
+          result={result}
+          loading={query.isPending || query.isFetching}
+          requestFailed={query.isError || !!result?.error}
+        />
+      )}
+    </>
+  );
+}
+
 function GeoMapPage() {
   const { slug } = Route.useParams();
+  const { user, orgId } = useAuth();
 
-  const { data: project } = useSuspenseQuery({
+  const {
+    data: project,
+    isError: projectFailed,
+    fetchStatus: projectFetch,
+  } = useSuspenseQuery({
     queryKey: ["project-by-slug", slug],
     queryFn: () => getProjectBySlug(slug),
   });
@@ -93,20 +145,6 @@ function GeoMapPage() {
     fetching: environmentalQuery.isPending || environmentalQuery.isFetching,
     failed: environmentalQuery.isError,
   });
-
-  // Current public catalogue candidates use the server's saved canonical area.
-  const natureGeoQuery = useQuery({
-    queryKey: ["nature-geo", projectId, project?.geometry_polygon],
-    queryFn: () =>
-      fetchAndIngestNatureGeo({
-        data: {
-          projectId,
-        },
-      }),
-    enabled: !!projectId,
-    staleTime: 30 * 60 * 1000,
-  });
-  const natureGeo = natureGeoQuery.isError ? undefined : natureGeoQuery.data;
 
   // Geo data
   const { data: mapLayers = [] } = useQuery({
@@ -153,14 +191,9 @@ function GeoMapPage() {
   const droneUploadOverview = droneUploadsQuery.data;
 
   // Layer visibility state
-  const [visibleSlugs, setVisibleSlugs] = useState<Set<string>>(
-    () =>
-      new Set(
-        mapLayers.length
-          ? mapLayers.filter((l) => l.isActive).map((l) => l.slug)
-          : ["project_area", "sensors"],
-      ),
-  );
+  // The catalogue can already be cached on reopening. Its availability flags
+  // are not user selections. Use the same defaults on both entry paths.
+  const [visibleSlugs, setVisibleSlugs] = useState(() => new Set(["project_area", "sensors"]));
 
   const toggleLayer = (slug: string) => {
     setVisibleSlugs((prev) => {
@@ -234,40 +267,53 @@ function GeoMapPage() {
       <div className="grid lg:grid-cols-[1fr_320px] gap-5 items-start">
         {/* Left: Map */}
         <div className="space-y-4">
-          <div className="rounded-2xl overflow-hidden border shadow-sm">
-            <LiveProjectMap
-              geometry={geometry}
-              projectName={project.name}
-              projectId={projectId}
-              height={540}
-              droneUploadPoints={droneUploadOverview?.points ?? []}
-              sensors={mapDevices.points}
-              showDeviceLayer={visibleSlugs.has("sensors")}
-              paragraph3GeoJSON={
-                visibleSlugs.has("protected_nature") ? (natureGeo?.paragraph3 ?? null) : null
-              }
-              watercoursesGeoJSON={
-                visibleSlugs.has("watercourses") ? (natureGeo?.watercourses ?? null) : null
-              }
-              dmiData={
-                envCtx?.liveData?.weather
-                  ? {
-                      temperature: envCtx.liveData.weather.temperature,
-                      windSpeed: envCtx.liveData.weather.windSpeed,
-                      precipitation: envCtx.liveData.weather.precipitation,
-                      observedAt: envCtx.liveData.weather.fetchedAt,
-                      mode: envCtx.liveData.weather.mode,
-                    }
-                  : undefined
-              }
-            />
-          </div>
-
-          <PublicNatureCandidatesStatus
-            result={natureGeo}
-            loading={natureGeoQuery.isPending}
-            requestFailed={natureGeoQuery.isError}
-          />
+          {projectFailed && (
+            <p role="alert">Sagen kunne ikke bekræftes. Natur- og vandløbslag er skjult.</p>
+          )}
+          <ReachMap projectId={projectId} organizationId={project.organization_id} slug={slug}>
+            {(reach, accessVerified) => (
+              <CurrentNature
+                key={JSON.stringify([user?.id, orgId, projectId])}
+                projectId={projectId}
+                polygon={project.geometry_polygon}
+                accessVerified={accessVerified && !projectFailed && projectFetch === "idle"}
+              >
+                {(natureGeo) => (
+                  <div className="rounded-2xl overflow-hidden border shadow-sm">
+                    <LiveProjectMap
+                      reach={reach}
+                      geometry={geometry}
+                      projectName={project.name}
+                      projectId={projectId}
+                      height={540}
+                      droneUploadPoints={droneUploadOverview?.points ?? []}
+                      sensors={mapDevices.points}
+                      showDeviceLayer={visibleSlugs.has("sensors")}
+                      paragraph3GeoJSON={
+                        visibleSlugs.has("protected_nature")
+                          ? (natureGeo?.paragraph3 ?? null)
+                          : null
+                      }
+                      watercoursesGeoJSON={
+                        visibleSlugs.has("watercourses") ? (natureGeo?.watercourses ?? null) : null
+                      }
+                      dmiData={
+                        envCtx?.liveData?.weather
+                          ? {
+                              temperature: envCtx.liveData.weather.temperature,
+                              windSpeed: envCtx.liveData.weather.windSpeed,
+                              precipitation: envCtx.liveData.weather.precipitation,
+                              observedAt: envCtx.liveData.weather.fetchedAt,
+                              mode: envCtx.liveData.weather.mode,
+                            }
+                          : undefined
+                      }
+                    />
+                  </div>
+                )}
+              </CurrentNature>
+            )}
+          </ReachMap>
 
           {droneUploadsQuery.isError && (
             <div

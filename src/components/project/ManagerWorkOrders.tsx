@@ -332,10 +332,12 @@ function OrderCard({
 
 export function ManagerWorkOrders({
   view,
+  initialMapProjectId,
   onViewChange,
 }: {
   view?: ManagerWorkOrderView;
-  onViewChange?: (view: ManagerWorkOrderView) => void;
+  initialMapProjectId?: string | null;
+  onViewChange?: (view: ManagerWorkOrderView, project: string | null) => void;
 } = {}) {
   const { user, orgId, loading, authError } = useAuth();
   if (loading) return <p role="status">Kontrollerer din adgang…</p>;
@@ -354,10 +356,15 @@ export function ManagerWorkOrders({
     );
   return (
     <ManagerOrders
-      key={`${user.id}:${orgId}`}
+      key={JSON.stringify([
+        user.id,
+        orgId,
+        view === "map" ? (initialMapProjectId ?? "all") : "orders",
+      ])}
       actorId={user.id}
       organizationId={orgId}
       view={view}
+      initialMapProjectId={initialMapProjectId}
       onViewChange={onViewChange}
     />
   );
@@ -367,21 +374,36 @@ function ManagerOrders({
   actorId,
   organizationId,
   view: requestedView,
+  initialMapProjectId,
   onViewChange,
 }: {
   actorId: string;
   organizationId: string;
   view?: ManagerWorkOrderView;
-  onViewChange?: (view: ManagerWorkOrderView) => void;
+  initialMapProjectId?: string | null;
+  onViewChange?: (view: ManagerWorkOrderView, project: string | null) => void;
 }) {
   const load = useServerFn(listManagerWorkOrders);
-  const [saved] = useState(() => readOverview(actorId, organizationId));
+  const [saved] = useState(() => {
+    const stored = readOverview(actorId, organizationId);
+    if (
+      requestedView !== "map" ||
+      initialMapProjectId === undefined ||
+      stored.filters.projectId === initialMapProjectId
+    )
+      return stored;
+    return {
+      ...stored,
+      filters: { ...emptyManagerWorkOrderFilters(), projectId: initialMapProjectId },
+      selection: null,
+    };
+  });
   const [localView, setLocalView] = useState(saved.view);
   const view = requestedView ?? localView;
   const [planningDay, setPlanningDay] = useState(saved.planningDay);
   function setView(value: ManagerWorkOrderView) {
     setLocalView(value);
-    onViewChange?.(value);
+    onViewChange?.(value, filters.projectId);
   }
   const [selection, setSelection] = useState(saved.selection);
   const [mapViewport, setMapViewport] = useState<ManagerMapViewport | null>(null);
@@ -532,6 +554,14 @@ function ManagerOrders({
       // The overview remains usable when browser storage is unavailable.
     }
   }, [actorId, organizationId, filters, view, selection, planningDay]);
+  function applyFilters(next: typeof filters) {
+    setMapViewport(null);
+    if (next.projectId !== filters.projectId) {
+      setSelection(null);
+      if (view === "map") onViewChange?.("map", next.projectId);
+    }
+    setFilters(next);
+  }
   function showThisWeek() {
     const today = new Date();
     const monday = new Date(today);
@@ -563,6 +593,43 @@ function ManagerOrders({
       aria-label="Arbejdsordrer på tværs af projekter"
       className="min-w-0 space-y-5 [overflow-wrap:anywhere]"
     >
+      {view === "map" && (
+        <nav
+          aria-label="Kort og fotos i en sag"
+          className="flex flex-wrap items-center gap-2 rounded-xl border bg-card p-3 text-sm"
+        >
+          {calendarProject && !tasks.isError && !conflict ? (
+            <>
+              <span className="mr-auto min-w-0 font-semibold">{calendarProject.name}</span>
+              <Link
+                className={button}
+                to="/app/projects/$slug"
+                params={{ slug: calendarProject.id }}
+                search={{ tab: "livekort" }}
+              >
+                Projektkort
+              </Link>
+              <Link
+                className={button}
+                to="/app/projects/$slug"
+                params={{ slug: calendarProject.id }}
+                search={{ tab: "medier" }}
+              >
+                Fotoatlas
+              </Link>
+            </>
+          ) : (
+            <>
+              <Link className={button} to="/app/projects" search={{ tool: "tab:livekort" }}>
+                Vælg sag til projektkort
+              </Link>
+              <Link className={button} to="/app/projects" search={{ tool: "tab:medier" }}>
+                Vælg sag til fotoatlas
+              </Link>
+            </>
+          )}
+        </nav>
+      )}
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <p className="text-sm text-muted-foreground">
@@ -637,8 +704,7 @@ function ManagerOrders({
           }
           setFilterError("");
           setSelectionNotice("");
-          setMapViewport(null);
-          setFilters(parsed.data);
+          applyFilters(parsed.data);
         }}
       >
         <div className="grid min-w-0 gap-3 sm:grid-cols-2 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)_minmax(0,1fr)_auto]">
@@ -781,9 +847,8 @@ function ManagerOrders({
             className="min-h-11 text-sm font-medium underline underline-offset-4"
             onClick={() => {
               setDraft(emptyManagerWorkOrderFilters());
-              setFilters(emptyManagerWorkOrderFilters());
+              applyFilters(emptyManagerWorkOrderFilters());
               setFilterError("");
-              setMapViewport(null);
             }}
           >
             Nulstil filtre
@@ -913,8 +978,15 @@ function ManagerOrders({
       {tasks.isError && (
         <div role="alert" className="space-y-2 rounded-xl border p-4">
           <p>
-            Arbejdsordrerne kunne ikke hentes. Kontrollér forbindelsen og din projektlederadgang.
+            {denied
+              ? "Du har ikke adgang til arbejdsordrerne i dette udvalg."
+              : "Arbejdsordrerne kunne ikke hentes. Kontrollér forbindelsen og din projektlederadgang."}
           </p>
+          {denied && (
+            <Link to="/opgaver" className={button + " mr-2"}>
+              Gå til mine opgaver
+            </Link>
+          )}
           <button
             type="button"
             className={button}

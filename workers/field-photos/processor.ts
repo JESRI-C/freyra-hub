@@ -45,6 +45,15 @@ class WorkError extends Error {
     super(code);
   }
 }
+
+function photoRpcError(code?: string) {
+  // Match claim_field_photo_background's access and object checks. Lease conflicts
+  // (40001 or PT409), busy verification and lost replies use the SQL retry budget.
+  if (code === "42501") return new WorkError("access_revoked");
+  if (code === "23514" || code === "P0002" || code === "P0003")
+    return new WorkError("source_changed");
+  return new WorkError("processing_failed");
+}
 export async function withFieldPhotoDeadline<T>(
   operation: () => Promise<T>,
   signal: AbortSignal,
@@ -185,9 +194,8 @@ export async function makeFieldPhotoPreview(
     )
       throw new WorkError("processing_failed");
     const existing = await client.storage.from("field-photo-previews").download(path);
+    if (existing.error || !existing.data) throw new WorkError("processing_failed");
     if (
-      existing.error ||
-      !existing.data ||
       existing.data.size !== clean.bytes.length ||
       existing.data.size > 2097152 ||
       createHash("sha256")
@@ -212,8 +220,7 @@ export async function verifyStoredFieldPhotoPreview(
     p_lease_id: leaseId,
     p_sha256: preview.sha256,
   });
-  if (prepared.error)
-    throw new WorkError(prepared.error.code === "42501" ? "access_revoked" : "source_changed");
+  if (prepared.error) throw photoRpcError(prepared.error.code);
   const binding = z
     .object({
       object_id: FieldPhotoUuid,
@@ -289,10 +296,7 @@ export async function runFieldPhotoBackground(
           p_actor_id: upload.created_by,
         };
         const prepared = await client.rpc("prepare_field_photo_verification", args);
-        if (prepared.error)
-          throw new WorkError(
-            prepared.error.code === "42501" ? "access_revoked" : "processing_failed",
-          );
+        if (prepared.error) throw photoRpcError(prepared.error.code);
         const p = z
           .object({
             upload: z.unknown(),
@@ -318,18 +322,21 @@ export async function runFieldPhotoBackground(
               p_sha256: hash.sha256,
               p_size_bytes: hash.sizeBytes,
             });
-            if (result.error || !Array.isArray(result.data) || result.data.length !== 1)
-              throw new WorkError(
-                result.error?.code === "42501" ? "access_revoked" : "source_changed",
-              );
+            if (result.error) throw photoRpcError(result.error.code);
+            if (!Array.isArray(result.data) || result.data.length !== 1)
+              throw new WorkError("processing_failed");
             if (parseFieldPhotoReceipt(result.data[0], preparedUpload).status !== "verified")
               throw new WorkError("hash_mismatch");
           } catch (error) {
-            await client.rpc("release_field_photo_verification", {
-              p_upload_id: upload.id,
-              p_lease_id: p.leaseId,
-              p_error: "verification_failed",
-            });
+            try {
+              await client.rpc("release_field_photo_verification", {
+                p_upload_id: upload.id,
+                p_lease_id: p.leaseId,
+                p_error: "verification_failed",
+              });
+            } catch {
+              // The verification lease expires independently. Preserve the original failure.
+            }
             throw error;
           }
         }
@@ -337,10 +344,7 @@ export async function runFieldPhotoBackground(
           p_upload_id: upload.id,
           p_lease_id: job.lease_id,
         });
-        if (advanced.error)
-          throw new WorkError(
-            advanced.error.code === "42501" ? "access_revoked" : "processing_failed",
-          );
+        if (advanced.error) throw photoRpcError(advanced.error.code);
         counts.verified++;
       } else if (job.stage === "preview") {
         if (parseFieldPhotoReceipt(raw.receipt, upload).status !== "verified")
@@ -371,10 +375,9 @@ export async function runFieldPhotoBackground(
           p_object_version: binding.object_version,
           p_object_updated_at: binding.object_updated_at,
         });
-        if (completed.error || !Array.isArray(completed.data) || completed.data.length !== 1)
-          throw new WorkError(
-            completed.error?.code === "42501" ? "access_revoked" : "processing_failed",
-          );
+        if (completed.error) throw photoRpcError(completed.error.code);
+        if (!Array.isArray(completed.data) || completed.data.length !== 1)
+          throw new WorkError("processing_failed");
         const record = parseFieldPhotoPreview(completed.data[0], upload.project_id, upload.id);
         if (record.sha256 !== preview.sha256 || record.source_sha256 !== upload.payload.sha256)
           throw new WorkError("source_changed");

@@ -14,6 +14,9 @@ const rowSchema = z.object({
   version: z.number().int().positive(),
   minutes: z.number().int().min(0).max(1440),
   approved: z.boolean(),
+  break_minutes: z.number().int().min(0).max(1440),
+  rejection: z.string().nullable(),
+  correction: z.string(),
 });
 const button = "min-h-11 rounded-xl border px-3 text-sm disabled:opacity-50";
 
@@ -33,6 +36,7 @@ export function WorkOrderTimeReview({
   const [date, setDate] = useState(() => initialDate ?? format(new Date(), "yyyy-MM-dd"));
   const [busy, setBusy] = useState<string>();
   const [error, setError] = useState("");
+  const [rejection, setRejection] = useState<{ id: string; reason: string }>();
   const writing = useRef(false);
   const key = ["work-order-time-review", actorId, scope, actionId, date];
   const db = () => createActorBoundSupabaseClient(actorId) as unknown as SupabaseClient;
@@ -45,7 +49,7 @@ export function WorkOrderTimeReview({
       let after: string | null = null;
       for (;;) {
         const { data, error } = await db()
-          .rpc("list_work_order_time_for_review", {
+          .rpc("list_work_order_time_decisions", {
             p_organization_id: scope.organizationId,
             p_project_id: scope.projectId,
             p_action_id: actionId,
@@ -61,35 +65,40 @@ export function WorkOrderTimeReview({
       }
     },
   });
-  async function approve(row: z.infer<typeof rowSchema>) {
-    if (writing.current || row.approved || row.actor_id === actorId) return;
+  async function decide(row: z.infer<typeof rowSchema>, reason?: string) {
+    if (writing.current || row.approved || row.rejection || row.actor_id === actorId) return;
+    if (reason !== undefined && (!reason.trim() || rejection?.id !== row.time_id)) return;
+    const table = reason ? "work_order_time_rejections" : "work_order_time_approvals";
+    const fields = reason ? "time_id,reason" : "time_id";
     writing.current = true;
     setBusy(row.time_id);
     setError("");
     try {
       const result = await db()
-        .from("work_order_time_approvals")
-        .insert({ time_id: row.time_id })
-        .select("time_id")
+        .from(table)
+        .insert({ time_id: row.time_id, ...(reason ? { reason: reason.trim() } : {}) })
+        .select(fields)
         .single();
       const receipt = result.error
-        ? await db()
-            .from("work_order_time_approvals")
-            .select("time_id")
-            .eq("time_id", row.time_id)
-            .maybeSingle()
+        ? await db().from(table).select(fields).eq("time_id", row.time_id).maybeSingle()
         : result;
-      if (receipt.data?.time_id !== row.time_id)
+      const saved = receipt.data as { time_id?: string; reason?: string } | null;
+      if (saved?.time_id !== row.time_id || (reason && saved.reason !== reason.trim()))
         setError(
           result.error?.code === "PT409" || result.error?.code === "40001"
-            ? "Tidsregistreringen er rettet. Gennemgå den nye version."
-            : "Godkendelsen kunne ikke bekræftes. Prøv igen.",
+            ? "Tidsregistreringen er ændret. Gennemgå den aktuelle version."
+            : "Beslutningen kunne ikke bekræftes. Prøv igen.",
         );
+      else setRejection(undefined);
       await review.refetch();
       await cache.invalidateQueries({ queryKey: ["work-order-time", actorId, scope, actionId] });
       void cache.invalidateQueries({ queryKey: ["project-work-time", actorId, scope] });
+      void cache.invalidateQueries({ queryKey: ["work-order-usage", actorId, scope, actionId] });
+      void cache.invalidateQueries({
+        queryKey: ["work-order-time-summary", actorId, scope, actionId],
+      });
     } catch {
-      setError("Godkendelsen kunne ikke bekræftes. Prøv igen.");
+      setError("Beslutningen kunne ikke bekræftes. Prøv igen.");
     } finally {
       writing.current = false;
       setBusy(undefined);
@@ -98,14 +107,15 @@ export function WorkOrderTimeReview({
   return (
     <div className="space-y-3 pt-2 text-sm">
       <p>
-        Godkend den viste version. Rettes registreringen, skal den nye version gennemgås særskilt.
+        Godkend den viste tid efter pause, eller afvis med en begrundelse. En rettelse kræver ny
+        gennemgang.
       </p>
       <label className="block">
         Dato for timegodkendelse
         <input
           type="date"
           value={date}
-          disabled={!!busy}
+          disabled={!!busy || !!rejection}
           className="mt-1 block min-h-11 rounded-xl border bg-background px-3 text-base"
           onChange={(event) => {
             setDate(event.target.value);
@@ -121,6 +131,19 @@ export function WorkOrderTimeReview({
       )}
       {review.isSuccess && !review.data.length && <p>Ingen tidsregistreringer på datoen.</p>}
       {error && <p role="alert">{error}</p>}
+      {rejection &&
+        review.isSuccess &&
+        !review.data.some(
+          (row) => row.time_id === rejection.id && !row.approved && !row.rejection,
+        ) && (
+          <div role="alert" className="space-y-2 [overflow-wrap:anywhere]">
+            <p>Registreringen er ændret. Din begrundelse blev ikke sendt til en ny version.</p>
+            <p>{rejection.reason}</p>
+            <button type="button" className={button} onClick={() => setRejection(undefined)}>
+              Luk udkast
+            </button>
+          </div>
+        )}
       {review.isSuccess && review.data.length > 0 && (
         <ul className="space-y-2">
           {review.data.map((row) => {
@@ -131,21 +154,72 @@ export function WorkOrderTimeReview({
                   {person?.display_name || person?.email || "Udfører " + row.actor_id.slice(-8)}
                 </p>
                 <p>
-                  {row.minutes} min. · Version {row.version}
+                  {row.minutes} min. · Pause {row.break_minutes} min. · Version {row.version}
                 </p>
+                {row.correction && (
+                  <p className="[overflow-wrap:anywhere]">Rettelse · {row.correction}</p>
+                )}
                 {row.approved ? (
                   <p>Godkendt</p>
+                ) : row.rejection ? (
+                  <p className="[overflow-wrap:anywhere]">Afvist · {row.rejection}</p>
                 ) : row.actor_id === actorId ? (
                   <p>Afventer godkendelse fra en anden projektleder.</p>
+                ) : rejection?.id === row.time_id ? (
+                  <div className="space-y-2">
+                    <label className="block">
+                      Begrund afvisning af version {row.version}
+                      <textarea
+                        className="mt-1 block w-full rounded-lg border bg-background p-2 text-base"
+                        disabled={!!busy}
+                        value={rejection.reason}
+                        maxLength={1000}
+                        onChange={(event) =>
+                          setRejection({ ...rejection, reason: event.target.value })
+                        }
+                      />
+                    </label>
+                    <div className="flex flex-wrap gap-2">
+                      <button
+                        type="button"
+                        className={button}
+                        disabled={!!busy || review.isFetching || !rejection.reason.trim()}
+                        onClick={() => void decide(row, rejection.reason)}
+                      >
+                        Send afvisning
+                      </button>
+                      <button
+                        type="button"
+                        className={button}
+                        disabled={!!busy}
+                        onClick={() => setRejection(undefined)}
+                      >
+                        Fortryd
+                      </button>
+                    </div>
+                  </div>
                 ) : (
-                  <button
-                    type="button"
-                    className={button}
-                    disabled={!!busy || review.isFetching}
-                    onClick={() => void approve(row)}
-                  >
-                    {busy === row.time_id ? "Godkender…" : "Godkend version " + row.version}
-                  </button>
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      type="button"
+                      className={button}
+                      disabled={!!busy || review.isFetching || !!rejection}
+                      onClick={() => void decide(row)}
+                    >
+                      {busy === row.time_id ? "Godkender…" : "Godkend version " + row.version}
+                    </button>
+                    <button
+                      type="button"
+                      className={button}
+                      disabled={!!busy || review.isFetching || !!rejection}
+                      onClick={() => {
+                        setError("");
+                        setRejection({ id: row.time_id, reason: "" });
+                      }}
+                    >
+                      Afvis tid
+                    </button>
+                  </div>
                 )}
               </li>
             );

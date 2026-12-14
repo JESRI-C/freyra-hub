@@ -18,6 +18,7 @@ import {
 } from "@/lib/auth-query-cache";
 import { createDeferredLatestTask, shouldBootstrapAuthSession } from "@/lib/auth-session-bootstrap";
 import { findAuthorizedProjectSelection } from "@/lib/auth-project-selection";
+import { clearDashboardReturn } from "@/lib/dashboard-return";
 
 export type AppUser = {
   id: string;
@@ -29,6 +30,7 @@ export type AppUser = {
 };
 
 export type OrgProject = {
+  myRole?: string;
   id: string;
   name: string;
   location: string;
@@ -101,13 +103,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const authRevisionRef = useRef(0);
   const refreshGenerationRef = useRef(0);
   const selectionRestoredFor = useRef<string | null>(null);
+  const lastOrganization = useRef<string | null>(null);
 
   useEffect(() => {
     if (typeof window === "undefined" || loading || !user) return;
+    if (lastOrganization.current && lastOrganization.current !== orgId) clearDashboardReturn();
+    lastOrganization.current = orgId;
     localStorage.setItem(KEY, JSON.stringify({ userId: user.id, orgId, projectId }));
   }, [orgId, projectId, user, loading]);
 
   const resetTenantState = useCallback(() => {
+    clearDashboardReturn();
+    lastOrganization.current = null;
     setUser(null);
     setOrganizations([]);
     setOrgId(null);
@@ -156,7 +163,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (orgIds.length > 0) {
         const { data: projects, error: projectsError } = await supabase
           .from("projects")
-          .select("id, name, slug, status, location_name, municipality, organization_id")
+          .select(
+            "id, name, slug, status, location_name, municipality, organization_id, project_members(role)",
+          )
+          .eq("project_members.user_id", uid)
           .in("organization_id", orgIds);
         if (projectsError) throw projectsError;
         for (const p of (projects ?? []) as Array<{
@@ -167,9 +177,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           location_name: string | null;
           municipality: string | null;
           organization_id: string | null;
+          project_members?: { role: string }[];
         }>) {
           if (!p.organization_id) continue;
           (projectsByOrg[p.organization_id] ??= []).push({
+            myRole: p.project_members?.[0]?.role,
             id: p.id,
             name: p.name,
             slug: p.slug,
@@ -277,6 +289,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       );
 
       activeUserIdRef.current = nextUserId;
+      if (!nextUserId) clearDashboardReturn();
       if (didChange) resetTenantState();
       setSession(nextSession);
 

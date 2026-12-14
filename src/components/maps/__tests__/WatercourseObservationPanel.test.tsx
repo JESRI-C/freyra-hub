@@ -29,12 +29,17 @@ vi.mock("@/services/watercourse-observations", async (original) => ({
 }));
 const entry = {
   id: "photo-1",
+  projectId: "project",
+  sha256: "a".repeat(64),
+  actionId: null,
   title: "DJI_0239.JPG",
   localCaptureDate: "2026-09-16",
   coordinates: { lat: 55.327, lng: 9.267 },
 };
 const saved = {
   id: "obs-1",
+  project_id: "project",
+  organization_id: "org",
   kind: "vegetation",
   text: "Synlig brink",
   feature_key: "brink-1",
@@ -50,11 +55,13 @@ beforeEach(() => {
   vi.clearAllMocks();
   api.photos.mockResolvedValue([entry, { id: "old-satellite", title: "Satellitbillede" }]);
   api.get.mockResolvedValue({
-    data: { id: entry.id, title: entry.title, url: "/private-v1.jpg", category: "drone_image" },
+    data: { ...entry, url: "/private-v1.jpg", category: "drone_image" },
   });
   api.lines.mockResolvedValue([
     {
       id: "line-2",
+      project_id: "project",
+      organization_id: "org",
       version: 2,
       length_m: 250,
       method: "gemt metode",
@@ -62,7 +69,12 @@ beforeEach(() => {
       segments: [{ id: "s2", name: "Bykær Bæk", fromM: 100, toM: 250 }],
     },
   ]);
-  api.list.mockResolvedValue([saved]);
+  // Only observations belonging to both the selected project and organisation may be shown.
+  api.list.mockResolvedValue([
+    saved,
+    { ...saved, id: "obs-2", project_id: "other", text: "Fremmed projekt" },
+    { ...saved, id: "obs-3", organization_id: "other", text: "Fremmed organisation" },
+  ]);
   api.create.mockResolvedValue(saved);
 });
 
@@ -109,6 +121,9 @@ it.each([true, false])(
         await new Promise((resolve) => setTimeout(resolve, 20));
       });
       expect(api.get).not.toHaveBeenCalled();
+      expect(host.textContent).toContain(saved.text);
+      expect(host.textContent).not.toContain("Fremmed projekt");
+      expect(host.textContent).not.toContain("Fremmed organisation");
       expect(Boolean(host.querySelector('input[type="file"]'))).toBe(canEdit);
       expect(Boolean(button("Gem observation til gennemgang"))).toBe(canEdit);
       expect(Boolean(button("Jeg har gennemgået kilder og forbehold - godkend"))).toBe(canEdit);

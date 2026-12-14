@@ -94,11 +94,13 @@ import { listProjectMedia } from "@/services/project-media-service";
 import { getDroneUploadMapOverview } from "@/services/monitoring/drone-upload-map-service";
 import { ProjectMediaGallery } from "@/components/project-workspace/ProjectMediaGallery";
 import { ProjectMediaAvailabilityNotice } from "@/components/project-workspace/ProjectMediaAvailabilityNotice";
+import type { AtlasViewState } from "@/lib/atlas-navigation";
 import { ProjectPhotoAtlas } from "@/components/project-workspace/ProjectPhotoAtlas";
 import { ProjectSourcePhoto } from "@/components/project-workspace/ProjectSourcePhoto";
 import { ProjectMediaUploadPanel } from "@/components/project-workspace/ProjectMediaUploadPanel";
 import { FieldSensorPanel } from "@/components/project-workspace/FieldSensorPanel";
 import { LiveProjectMap } from "@/components/maps/LiveProjectMap";
+import { ReachJourney } from "@/components/maps/ReachJourney";
 import { useProjectMapDevices } from "@/hooks/useProjectMapDevices";
 import { ProjectGeometryMap } from "@/components/data-foundation/ProjectGeometryMap";
 import {
@@ -200,6 +202,14 @@ export const Route = createFileRoute("/app/projects/$slug")({
 const TABS = PROJECT_TABS.map((tab) => ({ ...tab }));
 // ─── Page ─────────────────────────────────────────────────────────────────────
 function ProjectPage() {
+  const { user, currentOrg } = useAuth();
+  const project = Route.useLoaderData();
+  const context = [user?.id, currentOrg?.id, project?.organization_id, project?.id];
+  return <ScopedProjectPage key={JSON.stringify(context)} />;
+}
+
+function ScopedProjectPage() {
+  const [atlasView, setAtlasView] = useState<AtlasViewState>();
   const { user } = useAuth();
   const { slug } = Route.useParams();
   const search = Route.useSearch();
@@ -227,7 +237,9 @@ function ProjectPage() {
       view={view}
       taskFocused={view.kind === "tab" && view.id === "handlinger" && !!search.task}
       onNavigate={(next) => void navigate({ search: projectViewSearch(search, next) })}
-      renderTab={(tab) => <ProjectDetailPage activeTab={tab} />}
+      renderTab={(tab) => (
+        <ProjectDetailPage activeTab={tab} atlasView={atlasView} rememberAtlas={setAtlasView} />
+      )}
       renderStep={(step) => <MunicipalProjectPage step={step} />}
     />
   );
@@ -282,7 +294,15 @@ function MunicipalProjectPage({ step }: { step: MunicipalStep }) {
     />
   );
 }
-function ProjectDetailPage({ activeTab }: { activeTab: ProjectTab }) {
+function ProjectDetailPage({
+  activeTab,
+  atlasView,
+  rememberAtlas,
+}: {
+  activeTab: ProjectTab;
+  atlasView?: AtlasViewState;
+  rememberAtlas: (view: AtlasViewState) => void;
+}) {
   const [editingPurpose, setEditingPurpose] = useState(false);
   const { slug } = Route.useParams();
   const search = Route.useSearch();
@@ -534,6 +554,30 @@ function ProjectDetailPage({ activeTab }: { activeTab: ProjectTab }) {
         />
       )}
 
+      <ReachJourney
+        key={`${accessUser?.id}:${project.organization_id}:${projectId}`}
+        actorId={accessUser?.id ?? ""}
+        projectId={projectId}
+        organizationId={project.organization_id ?? ""}
+        projectName={project.name}
+        geometry={geometry}
+        tab={activeTab}
+        task={search.task}
+        access={
+          actualAccess.isPending
+            ? "loading"
+            : actualAccess.isError ||
+                actualAccess.data?.userId !== accessUser?.id ||
+                actualAccess.data?.projectId !== projectId
+              ? "denied"
+              : actualAccess.isFetching
+                ? "checking"
+                : canEdit
+                  ? "edit"
+                  : "read"
+        }
+        onNavigate={(target) => void navigate({ search: { round: search.round, ...target } })}
+      />
       <ProjectTabs tabs={TABS} activeTab={activeTab} showNavigation={false} retainVisitedPanels>
         {(active) => (
           <>
@@ -1003,6 +1047,9 @@ function ProjectDetailPage({ activeTab }: { activeTab: ProjectTab }) {
                     {project.organization_id ? (
                       <ProjectPhotoAtlas
                         key={projectId}
+                        actorId={accessUser?.id}
+                        initialView={atlasView}
+                        onRemember={rememberAtlas}
                         scope={{ organizationId: project.organization_id, projectId }}
                         projectName={project.name}
                         organizationName={currentOrg?.name ?? "Organisation ikke valgt"}

@@ -1,3 +1,4 @@
+import { rejectModelData, verifyRevision } from "./report-evidence";
 import { jsPDF } from "jspdf";
 import { REPORT_FONT } from "./fonts/report-font";
 import type { ReportImage } from "@/services/report-assets";
@@ -77,7 +78,35 @@ export function zipFiles(files: Record<string, string | Uint8Array>): Uint8Array
   }
   return out;
 }
+/** Structural consistency only. The authorised frozen submission remains the source of truth. */
+export function checkWorkOrderExport(revision: ReportRevision) {
+  const { sections, sources } = revision.content;
+  for (const section of sections) {
+    if (
+      section.basis !== "screening" &&
+      /\bartsforslag\s*[:.]|\bspecies_suggestion\b/i.test(section.text)
+    )
+      throw new Error("Artsforslag må kun vises som screening.");
+  }
+  const ids = new Set<string>();
+  for (const source of sources) {
+    if (!source.id.startsWith("task-original:")) continue;
+    if (ids.has(source.id) || !source.checksum || !/^[0-9a-f]{64}$/.test(source.checksum))
+      throw new Error("Ugyldig eller gentaget originalreference i rapporten.");
+    ids.add(source.id);
+  }
+  for (const section of sections) {
+    for (const id of section.sourceIds) {
+      if (id.startsWith("task-original:") && !ids.has(id))
+        throw new Error("Rapporten henviser til en original, der mangler i kilderegisteret.");
+    }
+  }
+  rejectModelData(revision);
+  verifyRevision(revision);
+}
+
 export function reportLines(revision: ReportRevision): string[] {
+  checkWorkOrderExport(revision);
   const c = revision.content;
   const source = reportWorkOrderDataBasis(c);
   const mapNumbers = reportPhotoMapNumbers(c);
@@ -393,10 +422,18 @@ export async function generateReportFile(
   format: ReportFormat,
   images: ReportImage[] = [],
 ): Promise<{ bytes: Uint8Array; checksum: string; filename: string; mime: string }> {
+  checkWorkOrderExport(revision);
   let bytes: Uint8Array;
   let mime: string;
   if (format === "pdf") {
-    const pdf = new jsPDF();
+    // Historical unclassified work orders must remain byte-for-byte reproducible.
+    const historical = reportWorkOrderDataBasis(revision.content)?.kind === "unknown";
+    const layout = historical
+      ? null
+      : new (await import("@/services/project-report-pdf")).ProjectReportLayout(
+          revision.status === "approved" ? "Godkendt rapport" : "Kladde · afventer godkendelse",
+        );
+    const pdf = layout?.pdf ?? new jsPDF();
     if (revision.content.workflowSnapshot || revision.content.workOrderApproval) {
       // Stable exports from the frozen revision; historical generators are untouched.
       const source = reportWorkOrderDataBasis(revision.content);
@@ -407,10 +444,17 @@ export async function generateReportFile(
       } else pdf.setCreationDate(new Date(revision.created_at));
       pdf.setFileId(revision.id.replaceAll("-", "").toUpperCase());
     }
-    pdf.addFileToVFS("FreyraReport.ttf", REPORT_FONT);
-    pdf.addFont("FreyraReport.ttf", "FreyraReport", "normal");
-    pdf.setFont("FreyraReport");
-    let y = 20;
+    if (!layout) {
+      pdf.addFileToVFS("FreyraReport.ttf", REPORT_FONT);
+      pdf.addFont("FreyraReport.ttf", "FreyraReport", "normal");
+      pdf.setFont("FreyraReport");
+    }
+    let y = layout?.y ?? 20;
+    const nextPage = () => {
+      if (layout) layout.newPage();
+      else pdf.addPage();
+      y = layout?.y ?? 20;
+    };
     const headings = new Set([
       revision.content.title,
       ...revision.content.sections.map((s) => s.title),
@@ -420,17 +464,22 @@ export async function generateReportFile(
         ? ["Udførelsens datagrundlag", reportWorkOrderDataBasis(revision.content)!.label]
         : []),
     ]);
-    for (const paragraph of reportLines(revision)) {
+    for (const paragraph of reportLines(revision).slice(layout ? 1 : 0)) {
       const heading = headings.has(paragraph);
-      if (heading && y > 245) {
-        pdf.addPage();
-        y = 20;
-      }
-      pdf.setFontSize(paragraph === revision.content.title ? 16 : heading ? 12 : 10);
+      if (heading && y > 245) nextPage();
+      if (layout && paragraph === "Godkendt afleveringsgrundlag" && y > 212) nextPage();
+      const style = () => {
+        const size = paragraph === revision.content.title ? 16 : heading ? 12 : 10;
+        if (layout)
+          layout.font(heading ? "bold" : "normal", size, heading ? [36, 90, 56] : undefined);
+        else pdf.setFontSize(size);
+      };
+      if (layout && heading) y += 4;
+      style();
       for (const line of pdf.splitTextToSize(paragraph, 170) as string[]) {
         if (y > 275) {
-          pdf.addPage();
-          y = 20;
+          nextPage();
+          style();
         }
         pdf.text(line, 20, y);
         y += heading ? 7 : 5;
@@ -543,11 +592,13 @@ export async function generateReportFile(
         caption.forEach((line, i) => pdf.text(line, 20, y + 8 + height + i * 3.5));
       }
     }
-    for (let page = 1; page <= pdf.getNumberOfPages(); page++) {
-      pdf.setPage(page);
-      pdf.setFontSize(8);
-      pdf.text(`Freyra | v${revision.version} | ${page}/${pdf.getNumberOfPages()}`, 20, 290);
-    }
+    if (layout) layout.footers(`Version ${revision.version} · ${revision.content.title}`);
+    else
+      for (let page = 1; page <= pdf.getNumberOfPages(); page++) {
+        pdf.setPage(page);
+        pdf.setFontSize(8);
+        pdf.text(`Freyra | v${revision.version} | ${page}/${pdf.getNumberOfPages()}`, 20, 290);
+      }
     bytes = new Uint8Array(pdf.output("arraybuffer"));
     mime = "application/pdf";
   } else if (format === "docx") {
@@ -562,6 +613,10 @@ export async function generateReportFile(
   }
   if (!bytes.length) throw new Error("Eksporten gav en tom fil.");
   const digest = await crypto.subtle.digest("SHA-256", bytes.slice().buffer);
+  if (revision.content.workOrderApproval) {
+    const { recheckJobReport } = await import("@/services/verify-job-report");
+    await recheckJobReport(revision);
+  }
   return {
     bytes,
     checksum: Array.from(new Uint8Array(digest))
@@ -575,8 +630,11 @@ export async function downloadReportFile(
   revision: ReportRevision,
   format: ReportFormat,
   images: ReportImage[] = [],
+  signal?: AbortSignal,
 ) {
+  signal?.throwIfAborted();
   const file = await generateReportFile(revision, format, images);
+  signal?.throwIfAborted();
   const url = URL.createObjectURL(new Blob([file.bytes.slice().buffer], { type: file.mime }));
   const a = document.createElement("a");
   a.href = url;

@@ -124,6 +124,59 @@ describe("manager work-order read boundary", () => {
     rpc.mockResolvedValue({ data: [receipt()], error: null });
   });
 
+  it("keeps the dashboard order across UUID boundaries and withholds the sentinel", async () => {
+    const page = {
+      ...receipt([row(15), row(10), row(11)]),
+      order: "priority",
+      offset: 0,
+      after: null,
+      basisToken: token,
+    };
+    rpc.mockResolvedValue({ data: [page], error: null });
+    const result = await listManagedWorkOrders(client, actor, { ...input, order: "priority" });
+    expect(rpc).toHaveBeenCalledWith(
+      "list_dashboard_work_orders",
+      expect.objectContaining({ p_order: "priority" }),
+    );
+    expect(result.items.map((r) => r.action_id)).toEqual([id(15), id(10)]);
+    expect(result.nextCursor).toBe(id(10));
+    expect(result.basisToken).toBe(token);
+    rpc.mockResolvedValue({
+      data: [{ ...page, offset: 2, after: id(10), items: [row(11)] }],
+      error: null,
+    });
+    const next = await listManagedWorkOrders(client, actor, {
+      ...input,
+      order: "priority",
+      cursor: id(10),
+      selectionToken: token,
+    });
+    expect(next.nextCursor).toBeNull();
+    expect(next.items).toEqual([row(11)]);
+  });
+
+  it.each([
+    { order: "deadline" },
+    { offset: 1 },
+    { after: id(4) },
+    { basisToken: "" },
+    { items: [row(10)] },
+    { items: [row(10), row(11), row(10)] },
+  ])("rejects inconsistent dashboard pages %#", async (change) => {
+    const page = {
+      ...receipt([row(15), row(10), row(11)]),
+      order: "priority",
+      offset: 0,
+      after: null,
+      basisToken: token,
+      ...change,
+    };
+    rpc.mockResolvedValue({ data: [page], error: null });
+    await expect(
+      listManagedWorkOrders(client, actor, { ...input, order: "priority" }),
+    ).rejects.toMatchObject({ code: "unavailable" });
+  });
+
   it("preserves uninitialized and no-plan actions without inventing a canonical status or assignment", async () => {
     const result = await listManagedWorkOrders(client, actor, input);
     expect(result.items).toEqual([row()]);

@@ -46,6 +46,9 @@ export async function collectPublicBaselineSources(
   collectors?: Collectors,
   options: { cache?: PublicSourceCache; timeoutMs?: number; nowMs?: () => number } = {},
 ): Promise<PublicBaselineManifest> {
+  // The three polygon layers run concurrently. Resolve their shared module once per collection.
+  let polygons: Promise<typeof import("./planting-polygon-sources.server")> | undefined;
+  const polygonSources = () => (polygons ??= import("./planting-polygon-sources.server"));
   const adapters: Collectors =
     collectors ??
     ({
@@ -71,20 +74,11 @@ export async function collectPublicBaselineSources(
         (await import("./cadastral-source.server")).fetchCadastralSource(input),
       soil: async (input) => (await import("./soil-type-source.server")).fetchSoilTypeSource(input),
       markblocks: async (input) =>
-        (await import("./planting-polygon-sources.server")).fetchPlantingPolygonSource(
-          "planting-markblocks",
-          input,
-        ),
+        (await polygonSources()).fetchPlantingPolygonSource("planting-markblocks", input),
       lowland: async (input) =>
-        (await import("./planting-polygon-sources.server")).fetchPlantingPolygonSource(
-          "planting-lowland",
-          input,
-        ),
+        (await polygonSources()).fetchPlantingPolygonSource("planting-lowland", input),
       woodland: async (input) =>
-        (await import("./planting-polygon-sources.server")).fetchPlantingPolygonSource(
-          "planting-woodland",
-          input,
-        ),
+        (await polygonSources()).fetchPlantingPolygonSource("planting-woodland", input),
     } satisfies Collectors);
   const input: CollectorInput = {
     polygon: manifest.project.polygon,

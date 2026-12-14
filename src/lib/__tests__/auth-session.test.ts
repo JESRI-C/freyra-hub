@@ -10,6 +10,7 @@ vi.mock("@/integrations/supabase/client", () => ({
   supabase: { auth: { onAuthStateChange: mocks.onAuthStateChange }, from: mocks.from },
 }));
 import { AuthProvider, useAuth } from "../auth";
+import { workspaceStart } from "../workspace-start";
 
 let listener: (event: AuthChangeEvent, session: Session | null) => void;
 let root: Root;
@@ -57,6 +58,7 @@ describe("mounted workspace across auth events", () => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     vi.clearAllMocks();
     localStorage.clear();
+    sessionStorage.clear();
     mocks.onAuthStateChange.mockImplementation((callback) => {
       listener = callback;
       return { data: { subscription: { unsubscribe: vi.fn() } } };
@@ -110,7 +112,9 @@ describe("mounted workspace across auth events", () => {
   );
 
   it("switching users unmounts old work and clears private cache", async () => {
+    sessionStorage.setItem("gofreyra-dashboard/v1", "previous user");
     await emit("SIGNED_IN", sessionFor("user-b"));
+    expect(sessionStorage.getItem("gofreyra-dashboard/v1")).toBeNull();
     expect(host.textContent).toBe("Edit report");
     expect(mounted).toHaveBeenCalledTimes(2);
     expect(unmounted).toHaveBeenCalledTimes(1);
@@ -118,7 +122,9 @@ describe("mounted workspace across auth events", () => {
   });
 
   it("signing out removes the workspace and private cache", async () => {
+    sessionStorage.setItem("gofreyra-dashboard/v1", "previous user");
     await emit("SIGNED_OUT", null);
+    expect(sessionStorage.getItem("gofreyra-dashboard/v1")).toBeNull();
     expect(host.textContent).toBe("");
     expect(unmounted).toHaveBeenCalledTimes(1);
     expect(client.getQueryData(["private-report"])).toBeUndefined();
@@ -147,21 +153,34 @@ describe("mounted workspace across auth events", () => {
                   id: "project-" + name,
                   name,
                   organization_id: "org-" + name,
+                  project_members: [{ role: name === "a" ? "project_manager" : "field" }],
                 })),
         error: null,
       };
       return {
         select: vi.fn().mockReturnThis(),
-        in: vi.fn().mockResolvedValue(result),
-        eq: vi.fn().mockReturnValue({
-          ...result,
-          maybeSingle: vi.fn().mockResolvedValue(result),
+        eq: vi.fn((column: string, value: string) => {
+          if (table === "projects") {
+            expect(column).toBe("project_members.user_id");
+            expect(value).toBe("user-a");
+            return { in: vi.fn().mockResolvedValue(result) };
+          }
+          return { ...result, maybeSingle: vi.fn().mockResolvedValue(result) };
         }),
       };
     });
     function Context() {
       const auth = useAuth();
-      return auth.loading ? "loading" : auth.orgId + "/" + (auth.projectId ?? "none");
+      return auth.loading
+        ? "loading"
+        : createElement(
+            "button",
+            {
+              "data-start": workspaceStart(auth.currentOrg),
+              onClick: () => auth.selectOrg(auth.orgId === "org-a" ? "org-b" : "org-a"),
+            },
+            auth.orgId + "/" + (auth.projectId ?? "none"),
+          );
     }
     root = createRoot(host);
     await act(async () =>
@@ -177,5 +196,12 @@ describe("mounted workspace across auth events", () => {
     await emit("INITIAL_SESSION", sessionFor("user-a"));
     expect(host.textContent).toBe(expected);
     expect(JSON.parse(localStorage.getItem("freyra-auth-selection-v1")!).userId).toBe("user-a");
+    const switchOrg = host.querySelector("button")!;
+    const wasField = expected.startsWith("org-b/");
+    expect(switchOrg.dataset.start).toBe(wasField ? "/opgaver" : "/app/overview");
+    sessionStorage.setItem("gofreyra-dashboard/v1", "current selection");
+    await act(async () => switchOrg.click());
+    expect(sessionStorage.getItem("gofreyra-dashboard/v1")).toBeNull();
+    expect(switchOrg.dataset.start).toBe(wasField ? "/app/overview" : "/opgaver");
   });
 });

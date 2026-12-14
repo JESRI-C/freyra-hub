@@ -14,6 +14,7 @@ import {
   submission,
 } from "@/services/__tests__/work-order-submission-fixture";
 const m = vi.hoisted(() => ({
+  auth: vi.fn(),
   context: vi.fn(),
   approval: vi.fn(),
   list: vi.fn(),
@@ -24,6 +25,7 @@ const m = vi.hoisted(() => ({
   followUp: vi.fn(),
   approvedPacket: undefined as WorkOrderReviewContext["packet"] | undefined,
 }));
+vi.mock("@/lib/auth", () => ({ useAuth: m.auth }));
 vi.mock("@tanstack/react-start", () => ({ useServerFn: (fn: unknown) => fn }));
 vi.mock("@tanstack/react-router", () => ({ useBlocker: vi.fn() }));
 vi.mock("@/lib/work-order-submission.functions", () => ({
@@ -41,16 +43,24 @@ vi.mock("../WorkOrderExecutionReference", () => ({
 import { WorkOrderSubmissionPanel } from "../WorkOrderSubmissionPanel";
 vi.mock("../WorkOrderReviewControls", () => ({
   WorkOrderReviewControls: ({
+    flaggedOriginals,
+    onPhase,
     onCreateApprovedFollowUp,
     onOpenSubmissionVersion,
     onInspectSubmission,
   }: {
+    flaggedOriginals?: (id: string, version: number) => string[];
+    onPhase: (phase: "approved") => void;
     onOpenSubmissionVersion?: (version: number) => void;
     onInspectSubmission?: (id: string, origin: HTMLAnchorElement) => boolean;
     onCreateApprovedFollowUp?: (packet: NonNullable<WorkOrderReviewContext["packet"]>) => void;
   }) =>
     m.approvedPacket && onCreateApprovedFollowUp ? (
       <>
+        <button onClick={() => onPhase("approved")}>Simulér godkendelse</button>
+        <output data-check="warnings">
+          {flaggedOriginals?.(m.approvedPacket!.id, m.approvedPacket!.version).join(", ")}
+        </output>
         <button onClick={() => onCreateApprovedFollowUp(m.approvedPacket!)}>
           Forbered opfølgning
         </button>
@@ -68,18 +78,23 @@ vi.mock("../WorkOrderReviewControls", () => ({
     ) : null,
 }));
 let host: HTMLDivElement, root: ReturnType<typeof createRoot>, cache: QueryClient;
+const account = {
+  user: { id: actor },
+  currentOrg: { id: scope.organizationId },
+  currentProject: { id: scope.projectId, name: "Prøvepark Nord" },
+};
 async function settle() {
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 15));
   });
 }
-async function render(readOnly = false, active = true, requestedVersion?: number) {
+async function render(readOnly = false, active = true, requestedVersion?: number, account = actor) {
   await act(async () =>
     root.render(
       <QueryClientProvider client={cache}>
         <WorkOrderSubmissionPanel
           scope={scope}
-          actorId={actor}
+          actorId={account}
           actionId={scope.actionId}
           readOnly={readOnly}
           active={active}
@@ -119,6 +134,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.clearAllMocks();
   m.approvedPacket = undefined;
+  m.auth.mockReturnValue(account);
   m.context.mockResolvedValue(context());
   m.approval.mockResolvedValue(false);
   m.list.mockResolvedValue({ items: [], nextBeforeVersion: null });
@@ -135,6 +151,271 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 describe("submission preparation on the existing task", () => {
+  it("viser den fastholdte kilde og holder bilag, registrering og aflevering adskilt", async () => {
+    const row = submission(3);
+    const photo = row.snapshot.evidence[0];
+    photo.observation_snapshot.version = 2;
+    photo.original_snapshot.capturedAt = "2026-11-02T18:24:00Z";
+    m.list.mockResolvedValue({ items: [row, submission(1)], nextBeforeVersion: null });
+    await render(true);
+    const [source, earlier] = host.querySelectorAll<HTMLDetailsElement>("article details details");
+    const summary = source.querySelector("summary")!;
+    expect(summary.textContent).toBe("Vis kilde");
+    expect(summary.getAttribute("aria-label")).toBe("Vis kilde til foto 1 i afleveringsversion 3");
+    await act(async () => summary.click());
+    expect(source.open).toBe(true);
+    expect(source.textContent).toContain("Prøvepark Nord");
+    expect(source.textContent).toContain("Bilag v1 · Registrering v2");
+    expect(source.textContent).toContain("Afleveringsversion 3");
+    expect(source.querySelector("time")?.dateTime).toBe(photo.original_snapshot.capturedAt);
+    expect(source.querySelector("time")?.textContent).toContain("19.24");
+    expect(earlier.textContent).toContain("Ukendt optagetid");
+    expect(earlier.querySelector("time")).toBeNull();
+    expect(earlier.textContent).toContain("Bilag v1 · Registrering v1");
+    expect(earlier.textContent).toContain("Afleveringsversion 1");
+    expect(m.original).not.toHaveBeenCalled();
+    expect(m.save).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { currentOrg: { id: id(77) } },
+    { currentProject: { id: id(99), name: "Anden sag" } },
+    { currentProject: null },
+  ])("viser sags-id uden at låne navn fra et andet valg (%j)", async (other) => {
+    m.auth.mockReturnValue({ ...account, ...other });
+    m.list.mockResolvedValue({ items: [submission()], nextBeforeVersion: null });
+    await render(true);
+    const source = host.querySelector("article details details")!;
+    expect(source.textContent).toContain(scope.projectId);
+    expect(source.textContent).not.toMatch(/Prøvepark Nord|Anden sag/);
+  });
+
+  it.each(["adgang", "sag", "bruger", "version", "inaktiv", "ny kobling", "valg"])(
+    "ignorerer et sent originalfoto ved skift i %s",
+    async (change) => {
+      const row = submission(2);
+      m.list.mockResolvedValue({ items: [row, submission(1)], nextBeforeVersion: null });
+      let finish!: () => void;
+      m.original.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = () =>
+            resolve({
+              url: "https://example.invalid/late",
+              sha256: row.snapshot.evidence[0].original_snapshot.sha256,
+            });
+        }),
+      );
+      await render(true);
+      const open = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+      try {
+        await click("Åbn fastholdt originalfoto");
+        expect(m.original).toHaveBeenCalledTimes(1);
+        if (change === "adgang" || change === "ny kobling") {
+          if (change === "adgang") m.context.mockRejectedValue(new WorkOrderRequestError("access"));
+          else {
+            const replacement = submission(2);
+            replacement.snapshot.evidence[0].version = 2;
+            m.list.mockResolvedValue({ items: [replacement], nextBeforeVersion: null });
+          }
+          await act(async () => {
+            await cache.invalidateQueries({ queryKey: ["work-order-submission", actor] });
+          });
+        } else if (change === "valg") {
+          const sources = host.querySelectorAll<HTMLElement>("article details details summary");
+          await act(async () => sources[1].click());
+        } else {
+          if (change === "sag") m.auth.mockReturnValue({ ...account, currentProject: null });
+          if (change === "bruger") m.auth.mockReturnValue({ ...account, user: { id: id(9) } });
+          await render(true, change !== "inaktiv", change === "version" ? 1 : undefined);
+          m.auth.mockReturnValue(account);
+          await render(true);
+        }
+        await act(async () => finish());
+        expect(open).not.toHaveBeenCalled();
+        expect(m.save).not.toHaveBeenCalled();
+      } finally {
+        open.mockRestore();
+      }
+    },
+  );
+
+  it("lader et sent modelsvar på 0,03 ligge efter godkendelse af version 2", async () => {
+    const packet = submission(2);
+    const original = JSON.stringify(packet);
+    m.approvedPacket = {
+      id: packet.id,
+      version: packet.version,
+      plan_version_id: packet.plan_version_id,
+      assignment_version_id: packet.assignment_version_id,
+      execution_revision_id: packet.execution_revision_id,
+    };
+    m.list.mockResolvedValue({ items: [packet], nextBeforeVersion: null });
+    await render();
+    await settle();
+    const field = host.querySelector<HTMLInputElement>('article input[type="file"]')!;
+    const analysis = (score: number) =>
+      JSON.stringify({
+        schema: "freyra.photo.v1",
+        job_id: packet.action_id,
+        revision: packet.version,
+        photo_sha256: packet.snapshot.evidence[0].original_snapshot.sha256,
+        model_version: "demo-1",
+        status: "experimental",
+        suggestion: score >= 0.5 ? "review" : "no_signal",
+        score,
+      });
+    const pick = async (text: () => Promise<string>) => {
+      Object.defineProperty(field, "files", { value: [{ size: 256, text }], configurable: true });
+      await act(async () => {
+        field.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    };
+    await pick(async () => analysis(0.958));
+    expect(host.textContent).toContain("Efterse foto");
+    let late!: (value: string) => void;
+    await pick(
+      () =>
+        new Promise<string>((resolve) => {
+          late = resolve;
+        }),
+    );
+    await click("Simulér godkendelse");
+    await act(async () => late(analysis(0.03)));
+    expect(field.disabled).toBe(true);
+    expect(host.textContent).toContain("Efterse foto");
+    expect(host.textContent).not.toContain("Intet udslag");
+    expect(host.textContent).not.toContain("0.958");
+    expect(JSON.stringify(packet)).toBe(original);
+    expect(m.save).not.toHaveBeenCalled();
+  });
+
+  it("bevarer advarslen for F03 efter F02 uden at blande versioner", async () => {
+    const packet = submission(2);
+    const evidence = packet.snapshot.evidence[0];
+    packet.snapshot.evidence = ["1", "2", "3"].map((digit, index) => ({
+      ...evidence,
+      id: id(700 + index),
+      evidence_id: id(710 + index),
+      upload_id: id(720 + index),
+      original_snapshot: {
+        ...evidence.original_snapshot,
+        uploadId: id(720 + index),
+        sha256: digit.repeat(64),
+        storagePath: scope.projectId + "/field-uploads/" + id(720 + index) + "/original",
+      },
+    }));
+    m.approvedPacket = {
+      id: packet.id,
+      version: packet.version,
+      plan_version_id: packet.plan_version_id,
+      assignment_version_id: packet.assignment_version_id,
+      execution_revision_id: packet.execution_revision_id,
+    };
+    m.list.mockResolvedValue({ items: [packet, submission(1)], nextBeforeVersion: null });
+    await render();
+    await settle();
+    await act(async () => host.querySelector<HTMLAnchorElement>('a[href="#source"]')!.click());
+    const check = () => host.querySelector('[data-check="warnings"]')?.textContent;
+    const inspect = async (index: number, mark: boolean) => {
+      const field = host.querySelectorAll<HTMLInputElement>('article input[type="file"]')[index];
+      const answer = {
+        schema: "freyra.photo.v1",
+        job_id: packet.action_id,
+        revision: packet.version,
+        photo_sha256: packet.snapshot.evidence[index].original_snapshot.sha256,
+        model_version: "demo-1",
+        status: "experimental",
+        suggestion: mark ? "review" : "no_signal",
+        score: mark ? 0.98 : 0.11,
+      };
+      Object.defineProperty(field, "files", {
+        value: [{ size: 256, text: async () => JSON.stringify(answer) }],
+        configurable: true,
+      });
+      await act(async () => {
+        field.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+    };
+    await inspect(2, true);
+    expect(check()).toContain("Foto 3 (3333333333…)");
+    await inspect(1, false);
+    await click("Tilbage til faglig gennemgang");
+    expect(check()).toBe("Foto 3 (3333333333…)");
+    m.approvedPacket = { ...m.approvedPacket!, version: 1, id: submission(1).id };
+    await render();
+    expect(check()).toBe("");
+    expect(m.save).not.toHaveBeenCalled();
+  });
+
+  it("viser kun lokale billedsvar på den rette version og lader original og job være tilgængelige", async () => {
+    const packet = submission(2);
+    const ev = packet.snapshot.evidence[0];
+    const answer = {
+      schema: "freyra.photo.v1",
+      job_id: packet.action_id,
+      revision: packet.version,
+      photo_sha256: ev.original_snapshot.sha256,
+      model_version: "demo-1",
+      status: "experimental",
+      suggestion: "review",
+      score: 0.51,
+    };
+    m.list.mockResolvedValue({ items: [packet], nextBeforeVersion: null });
+    await render();
+    await settle();
+    await click("Vis billedkontrol");
+    const field = host.querySelector<HTMLInputElement>('article input[type="file"]')!;
+    const pick = async (text: () => Promise<string>) => {
+      Object.defineProperty(field, "files", { value: [{ size: 256, text }], configurable: true });
+      await act(async () => field.dispatchEvent(new Event("change", { bubbles: true })));
+    };
+    const show = (changes: Record<string, unknown>) =>
+      pick(async () => JSON.stringify({ ...answer, ...changes }));
+    await show({});
+    expect(host.textContent).toContain("Efterse foto");
+    await show({ revision: 1 });
+    expect(host.textContent).toContain("Analyse utilgængelig");
+    expect(host.textContent).toContain("passer ikke");
+    expect(host.textContent).not.toContain("Efterse foto");
+    let finish!: (value: string) => void;
+    await pick(
+      () =>
+        new Promise<string>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    await show({ suggestion: "no_signal", score: 0.12 });
+    await act(async () => finish(JSON.stringify(answer)));
+    expect(host.textContent).toContain("Intet udslag");
+    expect(host.textContent).not.toContain("Efterse foto");
+    await show({ suggestion: "unavailable", score: null });
+    expect(host.textContent).toContain("Analyse utilgængelig");
+    expect(host.textContent).toContain("Åbn fastholdt originalfoto");
+    expect(m.save).not.toHaveBeenCalled();
+    expect(m.original).not.toHaveBeenCalled();
+    const open = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    try {
+      m.original.mockResolvedValueOnce({
+        url: "https://example.invalid/wrong",
+        sha256: "f".repeat(64),
+      });
+      await click("Åbn fastholdt originalfoto");
+      expect(open).not.toHaveBeenCalled();
+      expect(host.textContent).toContain("svarer ikke til den gemte aflevering");
+      m.original.mockResolvedValueOnce({
+        url: "https://example.invalid/photo",
+        sha256: answer.photo_sha256,
+      });
+      await click("Åbn fastholdt originalfoto");
+      expect(m.original).toHaveBeenLastCalledWith({
+        data: { ...scope, id: ev.id, expectedActorId: actor },
+      });
+      expect(open).toHaveBeenCalledTimes(1);
+    } finally {
+      open.mockRestore();
+    }
+  });
+
   it("opens the exact saved material without leaving the review and returns keyboard focus", async () => {
     const reviewed = submission(2);
     m.approvedPacket = {
@@ -148,7 +429,7 @@ describe("submission preparation on the existing task", () => {
     await render();
     const link = host.querySelector<HTMLAnchorElement>('a[href="#source"]')!;
     await act(async () => link.click());
-    const [newer, exact] = host.querySelectorAll("article details");
+    const [newer, exact] = host.querySelectorAll("article > details");
     expect(newer.hasAttribute("open")).toBe(false);
     expect(exact.hasAttribute("open")).toBe(true);
     expect(document.activeElement).toBe(exact.querySelector("summary"));
@@ -388,4 +669,62 @@ describe("submission preparation on the existing task", () => {
     await render(false, true);
     expect(m.context.mock.calls.length).toBe(dirtyCalls);
   });
+});
+
+describe("original photo in the manager's review", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    m.original.mockReset();
+  });
+  const button = "Åbn fastholdt originalfoto";
+  const signed = { url: "https://example.invalid/test", sha256: "a".repeat(64) };
+  function setup() {
+    const open = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    m.list.mockResolvedValue({ items: [submission(2), submission(1)], nextBeforeVersion: null });
+    return open;
+  }
+  it("only opens a signed original matching the pinned SHA-256", async () => {
+    const open = setup();
+    m.original
+      .mockResolvedValueOnce({ ...signed, sha256: "b".repeat(64) })
+      .mockResolvedValueOnce(signed);
+    await render(false, true, 2);
+    await click(button);
+    expect(open).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("Originalen svarer ikke");
+    await click(button);
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(m.original).toHaveBeenLastCalledWith({
+      data: { ...scope, expectedActorId: actor, id: submission(2).snapshot.evidence[0].id },
+    });
+  });
+  it.each(["version", "panel", "account"])(
+    "discards a late response after %s changes and returns",
+    async (change) => {
+      const open = setup();
+      let done!: (r: typeof signed) => void;
+      m.original
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              done = resolve;
+            }),
+        )
+        .mockResolvedValueOnce(signed);
+      await render(false, true, 2);
+      await click(button);
+      if (change === "account") {
+        m.context.mockResolvedValue({ ...context(), user_id: id(777) });
+        await render(false, true, 2, id(777));
+        m.context.mockResolvedValue(context());
+      } else if (change === "panel") await render(false, false, 2);
+      else await render(false, true, 1);
+      await render(false, true, 2);
+      await act(async () => done(signed));
+      await settle();
+      expect(open).not.toHaveBeenCalled();
+      await click(button);
+      expect(open).toHaveBeenCalledTimes(1);
+    },
+  );
 });

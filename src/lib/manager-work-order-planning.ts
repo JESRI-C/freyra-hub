@@ -65,3 +65,40 @@ export function plannedOnDay(task: PlannedOrder, day: string): boolean {
     task.planned_end! >= day
   );
 }
+
+/** One local calendar day, minutes since midnight. Adjacent visits are allowed. */
+export type VisitSlot = {
+  id: string;
+  date: string;
+  start: number;
+  end: number;
+  person: string;
+  gear: string | null;
+};
+
+export function visitConflicts(candidate: VisitSlot, visits: readonly VisitSlot[]) {
+  const key = (value: string) => value.trim().normalize();
+  const validKey = (value: string) => typeof value === "string" && key(value).length > 0;
+  const valid = (slot: VisitSlot) =>
+    calendarDay(slot.date) &&
+    validKey(slot.id) &&
+    validKey(slot.person) &&
+    (slot.gear === null || validKey(slot.gear)) &&
+    Number.isInteger(slot.start) &&
+    Number.isInteger(slot.end) &&
+    slot.start >= 0 &&
+    slot.start < slot.end &&
+    slot.end <= 1440;
+  if (!valid(candidate) || !visits.every(valid)) throw new RangeError("Ugyldigt besøg");
+  return visits.filter(
+    (other) =>
+      other.id !== candidate.id &&
+      other.date === candidate.date &&
+      candidate.start < other.end &&
+      other.start < candidate.end &&
+      (key(candidate.person) === key(other.person) ||
+        (candidate.gear !== null &&
+          other.gear !== null &&
+          key(candidate.gear) === key(other.gear))),
+  );
+}

@@ -6967,10 +6967,40 @@ export type Database = {
           },
         ];
       };
+      work_order_time_rejections: {
+        Row: {
+          reason: string;
+          rejected_at: string;
+          rejected_by: string;
+          time_id: string;
+        };
+        Insert: {
+          reason: string;
+          rejected_at?: string;
+          rejected_by?: string;
+          time_id: string;
+        };
+        Update: {
+          reason?: string;
+          rejected_at?: string;
+          rejected_by?: string;
+          time_id?: string;
+        };
+        Relationships: [
+          {
+            foreignKeyName: "work_order_time_rejections_time_id_fkey";
+            columns: ["time_id"];
+            isOneToOne: true;
+            referencedRelation: "work_order_time_versions";
+            referencedColumns: ["id"];
+          },
+        ];
+      };
       work_order_time_versions: {
         Row: {
           action_id: string;
           actor_id: string;
+          break_minutes: number;
           created_at: string;
           id: string;
           minutes: number;
@@ -6983,6 +7013,7 @@ export type Database = {
         Insert: {
           action_id: string;
           actor_id?: string;
+          break_minutes?: number;
           created_at?: string;
           id: string;
           minutes: number;
@@ -6995,6 +7026,7 @@ export type Database = {
         Update: {
           action_id?: string;
           actor_id?: string;
+          break_minutes?: number;
           created_at?: string;
           id?: string;
           minutes?: number;
@@ -8052,6 +8084,14 @@ export type Database = {
         };
         Returns: Json;
       };
+      get_work_order_usage: {
+        Args: {
+          p_action_id: string;
+          p_organization_id: string;
+          p_project_id: string;
+        };
+        Returns: Json;
+      };
       has_org_role: {
         Args: {
           _org_id: string;
@@ -8147,6 +8187,23 @@ export type Database = {
           p_starts_on: string;
         };
         Returns: boolean;
+      };
+      list_dashboard_work_orders: {
+        Args: {
+          p_after_action_id: string | null;
+          p_assignee_id: string | null;
+          p_assignment: string;
+          p_due_from: string | null;
+          p_due_through: string | null;
+          p_order: string;
+          p_organization_id: string;
+          p_page_size: number;
+          p_project_id: string | null;
+          p_search: string;
+          p_selection_token: string | null;
+          p_status: string;
+        };
+        Returns: Json[];
       };
       list_field_equipment_label: {
         Args: {
@@ -8523,6 +8580,25 @@ export type Database = {
           isSetofReturn: true;
         };
       };
+      list_work_order_time_decisions: {
+        Args: {
+          p_action_id: string;
+          p_after_actor_id?: string | null;
+          p_organization_id: string;
+          p_project_id: string;
+          p_work_date: string;
+        };
+        Returns: {
+          actor_id: string;
+          approved: boolean;
+          break_minutes: number;
+          correction: string;
+          minutes: number;
+          rejection: string | null;
+          time_id: string;
+          version: number;
+        }[];
+      };
       list_work_order_time_for_review: {
         Args: {
           p_action_id: string;
@@ -8608,6 +8684,14 @@ export type Database = {
           isOneToOne: false;
           isSetofReturn: true;
         };
+      };
+      next_rejected_work_order_day: {
+        Args: {
+          p_action_id: string;
+          p_organization_id: string;
+          p_project_id: string;
+        };
+        Returns: string | null;
       };
       persist_drone_original_promotion: {
         Args: {
@@ -9371,6 +9455,28 @@ export type Database = {
           p_series_id: string;
         };
         Returns: number;
+      };
+      verify_field_preview: {
+        Args: {
+          p_actor: string;
+          p_preview_sha: string;
+          p_project: string;
+          p_source_sha: string;
+          p_upload: string;
+        };
+        Returns: boolean;
+      };
+      verify_job_report_export: {
+        Args: {
+          p_actor: string;
+          p_content: Json;
+          p_document: string;
+          p_org: string;
+          p_project: string;
+          p_revision: string;
+          p_version: number;
+        };
+        Returns: Json;
       };
       workflow_report_contract_version: {
         Args: never;

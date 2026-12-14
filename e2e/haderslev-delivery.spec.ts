@@ -3,6 +3,7 @@ import { createClient } from "@supabase/supabase-js";
 import { randomUUID, createHash } from "node:crypto";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import path from "node:path";
+import { checkMainNavigation, openProjectTool } from "./disposable-local-fixture";
 
 const required = (name: string) => {
   const value = process.env[name];
@@ -74,17 +75,16 @@ test("originalupload → offentlige data → gennemgang → PDF og ZIP", async (
   await checkpoint("login_submit");
   await page.getByRole("button", { name: "Log ind", exact: true }).click();
   await checkpoint("login_navigation");
-  await expect(page.getByRole("navigation", { name: "Sagens seks trin" })).toBeVisible();
+  await expect(
+    page.locator("summary", { hasText: "Flere værktøjer · Felt og dokumentation" }),
+  ).toBeVisible();
   await checkpoint("upload_original");
   await mkdir("docs/screens/release-1.0", { recursive: true });
   await page.screenshot({
     path: "docs/screens/release-1.0/01-billeder-foer-upload.png",
     fullPage: false,
   });
-  // The restored dashboard exposes every category directly in its main navigation.
-  await expect(page.getByRole("navigation", { name: "Hovedmenu" }).getByRole("link")).toHaveCount(
-    16,
-  );
+  await checkMainNavigation(page);
   await page.getByRole("button", { name: "Tilføj dronebilleder", exact: true }).click();
   await page.locator('input[type="file"][multiple]').setInputFiles(original);
   const upload = page.getByRole("button", { name: "Upload valgte billeder", exact: true });
@@ -98,10 +98,7 @@ test("originalupload → offentlige data → gennemgang → PDF og ZIP", async (
     fullPage: false,
   });
   await checkpoint("localization");
-  await page
-    .getByRole("navigation", { name: "Sagens seks trin" })
-    .getByRole("button", { name: /Datagrundlag/ })
-    .click();
+  await openProjectTool(page, "Felt og dokumentation", "Opret undersøgelse", "step=datagrundlag");
   // Settings are collapsed first. Opening them must preserve the EXIF-derived date.
   const intakeSettings = page
     .locator("details.advanced-settings")
@@ -169,10 +166,7 @@ test("originalupload → offentlige data → gennemgang → PDF og ZIP", async (
     contentType: "application/json",
   });
   await checkpoint("photo_review");
-  await page
-    .getByRole("navigation", { name: "Sagens seks trin" })
-    .getByRole("button", { name: /Verificering/ })
-    .click();
+  await openProjectTool(page, "Vurdering og effekt", "Faglig gennemgang", "step=gennemgang");
   const review = page.getByRole("region", { name: "Verifikation pr. fotopunkt" });
   await expect(review.getByText("Originalt dronefoto", { exact: true })).toBeVisible();
   await expect(
@@ -205,28 +199,21 @@ test("originalupload → offentlige data → gennemgang → PDF og ZIP", async (
   });
   await checkpoint("audit_and_planting");
   // Utility navigation must preserve the exact reviewed round.
-  await page.getByRole("link", { name: "Revisionsspor", exact: true }).click();
+  await openProjectTool(page, "Overblik", "Revisionsspor", "tab=audit");
   await expect(page).toHaveURL(new RegExp(`round=${roundId}`));
-  await page.getByRole("button", { name: "Tilbage til sagsforløbet" }).click();
+  await openProjectTool(page, "Vurdering og effekt", "Faglig gennemgang", "step=gennemgang");
+  await expect(page).toHaveURL(new RegExp(`round=${roundId}`));
   await expect(review.getByText("Originalt dronefoto", { exact: true })).toBeVisible();
-  await page
-    .getByRole("navigation", { name: "Sagens seks trin" })
-    .getByRole("button", { name: /Baseline/ })
-    .click();
+  await openProjectTool(page, "Kort og grundlag", "Gemte baselineversioner", "step=baseline");
   await expect(
     page.getByRole("heading", { name: "Se den dokumenterede tilstand og dens begrænsninger" }),
   ).toBeVisible();
   await page.screenshot({ path: "docs/screens/release-1.0/05-baseline.png", fullPage: false });
-  await page
-    .getByRole("navigation", { name: "Sagens seks trin" })
-    .getByRole("button", { name: /Beplantning/ })
-    .click();
+  await openProjectTool(page, "Vurdering og effekt", "Beplantning (valgfri)", "step=beplantning");
   await expect(page.getByText("Skitse – kræver faglig validering", { exact: true })).toBeVisible();
   await page.screenshot({ path: "docs/screens/release-1.0/06-beplantning.png", fullPage: false });
-  await page
-    .getByRole("navigation", { name: "Sagens seks trin" })
-    .getByRole("button", { name: /Rapport/ })
-    .click();
+  await openProjectTool(page, "Rapport og opfølgning", "Rapporter og opfølgning", "tab=rapporter");
+  await expect(page).toHaveURL(new RegExp(`round=${roundId}`));
   const downloading = page.waitForEvent("download", { timeout: 180_000 });
   await checkpoint("report_and_zip");
   await page.getByRole("button", { name: "Dan rapport og hent afleveringspakke" }).click();
@@ -308,7 +295,9 @@ test("Start en ny sag: standarder, nulstilling, gemning og genåbning", async ({
   await page.locator('input[type="email"]').fill(email);
   await page.locator('input[type="password"]').fill(password);
   await page.getByRole("button", { name: "Log ind", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Hvad vil du gøre?" })).toBeVisible();
+  await expect(
+    page.getByRole("heading", { name: "Fra naturproblem til dokumenteret indsats", level: 1 }),
+  ).toBeVisible();
   await page.goto("/select");
   await page
     .getByRole("button")
@@ -317,7 +306,7 @@ test("Start en ny sag: standarder, nulstilling, gemning og genåbning", async ({
     .click();
   await page.getByRole("button", { name: "Åbn " + org.data!.name, exact: true }).click();
   await page.goto("/app/projects");
-  await page.locator("button.start-action").filter({ hasText: "Start en ny sag" }).click();
+  await page.locator("button.start-action").filter({ hasText: "Start et naturprojekt" }).click();
   const dialog = page.getByRole("dialog", { name: "Opret ny sag" });
   const name = "TEKNISK UI – oprettelse " + randomUUID().slice(0, 8);
   await dialog.getByLabel(/^Projektnavn/).fill(name);
@@ -326,21 +315,22 @@ test("Start en ny sag: standarder, nulstilling, gemning og genåbning", async ({
   await settings.locator(":scope > summary").click();
   await expect(dialog.getByLabel("Projekttype", { exact: true })).toHaveValue("Naturgenopretning");
   await dialog.getByLabel("Projekttype", { exact: true }).selectOption("Vandløbsmonitorering");
-  await dialog.getByLabel("Beskrivelse", { exact: true }).fill("Midlertidig formularkladde");
+  const purpose = dialog.getByLabel("Hvilket problem vil I løse, og hvad er målet?", {
+    exact: true,
+  });
+  await purpose.fill("Midlertidig formularkladde");
   await dialog.getByRole("button", { name: "Aktiv", exact: true }).click();
   await settings.getByRole("button", { name: "Nulstil til standard", exact: true }).click();
   await expect(dialog.getByLabel(/^Projektnavn/)).toHaveValue(name);
   await expect(dialog.getByLabel("Projekttype", { exact: true })).toHaveValue("Naturgenopretning");
-  await expect(dialog.getByLabel("Beskrivelse", { exact: true })).toHaveValue("");
+  await expect(purpose).toHaveValue("");
   await expect(dialog.getByLabel("Placering", { exact: true })).toHaveValue("");
   const description =
     "Isoleret teknisk browserprøve. Ingen faglig godkendelse eller kommunal leverance.";
-  await dialog.getByLabel("Beskrivelse", { exact: true }).fill(description);
+  await purpose.fill(description);
   await dialog.getByRole("button", { name: "Opret projekt", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Fotoatlas", exact: true })).toBeVisible();
-  await expect(page.getByRole("navigation", { name: "Hovedmenu" }).getByRole("link")).toHaveCount(
-    16,
-  );
+  await checkMainNavigation(page);
+  await openProjectTool(page, "Felt og dokumentation", "Fotoatlas og upload", "tab=medier");
   await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();
   await page.reload();
   await expect(page.getByRole("heading", { name, exact: true })).toBeVisible();

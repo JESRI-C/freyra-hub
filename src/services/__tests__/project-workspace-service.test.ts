@@ -85,6 +85,51 @@ describe("workspace authorized project boundary", () => {
     expect(read.eq).toHaveBeenCalledWith("id", actionId);
     expect(read.eq).toHaveBeenCalledWith("project_id", "project-a");
   });
+  it("opretter to selvstændige job på samme sag og afviser tom titel før indsættelse", async () => {
+    const project = {
+      organizationId: "00000000-0000-4000-8000-000000000011",
+      projectId: "00000000-0000-4000-8000-000000000021",
+    };
+    mocks.project.mockResolvedValue({
+      id: project.projectId,
+      organization_id: project.organizationId,
+    });
+    const inserted: Record<string, string>[] = [];
+    mocks.from.mockImplementation((table: string) => {
+      expect(table).toBe("actions");
+      return {
+        insert: (row: Record<string, string>) => {
+          inserted.push(row);
+          return { select: () => ({ single: async () => ({ data: row, error: null }) }) };
+        },
+      };
+    });
+    await expect(createProjectAction(project, "  ", "")).rejects.toThrow("Angiv en titel");
+    const a = await createProjectAction(
+      project,
+      "Kontrollér udløbet",
+      "Se tjeklisten for udløbet",
+      "00000000-0000-4000-8000-000000000031",
+    );
+    const b = await createProjectAction(
+      project,
+      "Efterse brodækket",
+      "Se tjeklisten for brodækket",
+      "00000000-0000-4000-8000-000000000032",
+    );
+    expect(inserted).toHaveLength(2);
+    expect(a.id).not.toBe(b.id);
+    expect(a).toMatchObject({
+      project_id: project.projectId,
+      title: "Kontrollér udløbet",
+      description: "Se tjeklisten for udløbet",
+    });
+    expect(b).toMatchObject({
+      project_id: project.projectId,
+      title: "Efterse brodækket",
+      description: "Se tjeklisten for brodækket",
+    });
+  });
   it.each(["title", "description", "project_id"])(
     "does not recover or overwrite a task with another %s",
     async (changed) => {

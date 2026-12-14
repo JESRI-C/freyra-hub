@@ -150,7 +150,19 @@ const customer = z.object({
 export const CustomerListSchema = z.object({
   organizationId: id,
   canManage: z.boolean(),
-  rows: z.array(customer).max(50),
+  rows: z
+    .array(
+      customer.extend({
+        matchedCase: z
+          .object({
+            projectId: id,
+            number: text(40).min(1),
+            customerReference: text(240).min(1),
+          })
+          .optional(),
+      }),
+    )
+    .max(50),
   hasMore: z.boolean(),
 });
 export const CustomerSummarySchema = z.object({

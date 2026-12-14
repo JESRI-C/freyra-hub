@@ -58,6 +58,8 @@ async function render(members = [member(person)]) {
     ),
   );
   await flush();
+  // The subject list is a separate query enabled by the access response.
+  await flush();
 }
 async function click(text: string) {
   const el = [...host.querySelectorAll("button")].find((el) => el.textContent === text);

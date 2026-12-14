@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { mkdir } from "node:fs/promises";
-import { fixture, login } from "./disposable-local-fixture";
+import { checkMainNavigation, fixture, login } from "./disposable-local-fixture";
 
 test("planner saves a new version through the real server and retains it after reload", async ({
   page,
@@ -9,7 +9,8 @@ test("planner saves a new version through the real server and retains it after r
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await login(page, data.manager, data.organization);
-  await page.getByRole("link", { name: /^Planlæg arbejde/ }).click();
+  await checkMainNavigation(page);
+  await page.getByRole("link", { name: "Åbn ugeplan", exact: true }).click();
   await expect(page).toHaveURL(/\/app\/work-orders\?view=planning$/);
   await page.getByLabel("Dato i ugen", { exact: true }).fill("2026-11-23");
   const week = page.getByRole("region", { name: "Ugeplan på tværs af sager", exact: true });
@@ -60,13 +61,17 @@ test("planner saves a new version through the real server and retains it after r
 
 test("field account is denied the planner by the real server", async ({ page }) => {
   const data = await fixture();
-  await login(page, data.field, data.organization);
-  await page.getByRole("link", { name: /^Planlæg arbejde/ }).click();
+  await login(page, data.field, data.organization, "Mine opgaver");
+  // A direct link still needs server-side authorization even if the worker starts elsewhere.
+  await page.goto("/app/work-orders?view=planning");
+  await expect(page).toHaveURL(/\/app\/work-orders\?view=planning$/);
+  const denial = page.getByRole("alert").filter({
+    hasText: "Du har ikke adgang til arbejdsordrerne i dette udvalg.",
+  });
+  await expect(denial).toBeVisible();
   await expect(
-    page.getByText(
-      "Arbejdsordrerne kunne ikke hentes. Kontrollér forbindelsen og din projektlederadgang.",
-    ),
-  ).toBeVisible();
+    denial.getByRole("link", { name: "Gå til mine opgaver", exact: true }),
+  ).toHaveAttribute("href", "/opgaver");
   await expect(page.getByRole("region", { name: "Ugeplan på tværs af sager" })).toHaveCount(0);
   await expect(page.locator("body")).not.toContainText("Syntetisk opgave A");
 });
@@ -75,7 +80,7 @@ test("assigned worker confirms start with server time while the device clock is 
   page,
 }) => {
   const data = await fixture();
-  await login(page, data.field, data.organization);
+  await login(page, data.field, data.organization, "Mine opgaver");
   await page.goto(`/opgaver?job=${encodeURIComponent(data.startActionId)}`);
   await expect(
     page.getByRole("heading", { name: "Syntetisk jobstart", exact: true }),

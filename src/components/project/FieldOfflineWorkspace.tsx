@@ -80,7 +80,10 @@ export function FieldOfflineWorkspace({
 }) {
   const [store, setStore] = useState<FieldOfflineStore>();
   const [actor, setActor] = useState<string | null>(null);
-  const [packs, setPacks] = useState<FieldWorkPack[]>([]);
+  const [storedPacks, setPacks] = useState<FieldWorkPack[]>([]);
+  const packs = storedPacks.filter((p) => p.actorId === actor);
+  // A preparation can outlive a lock or even a switch back to the same account.
+  const ownerEpoch = useRef(0);
   const [projectId, setProject] = useState(requestedProject ?? "");
   const [selectedTask, setSelectedTask] = useState({
     projectId: requestedProject ?? "",
@@ -145,9 +148,18 @@ export function FieldOfflineWorkspace({
   useEffect(() => {
     alive.current = true;
     setOnline(navigator.onLine);
-    const read = () => {
-      const id = readOfflineActor();
-      if (id !== actorRef.current) {
+    const read = (event?: Event) => {
+      // Logout also invalidates a first preparation, before a local actor exists.
+      const locked = event?.type === "freyra-field-locked";
+      const id = locked ? null : readOfflineActor();
+      if (locked || id !== actorRef.current) {
+        ownerEpoch.current++;
+        setPacks([]);
+        setQueue(undefined);
+        setError("");
+        setNotice("");
+        setProgress(null);
+        setBusy(false);
         actorRef.current = id;
         setActor(id);
         transfer.current?.abort();
@@ -203,7 +215,7 @@ export function FieldOfflineWorkspace({
     void store
       .packs(actor)
       .then((rows) => {
-        if (current) {
+        if (current && actorRef.current === actor) {
           setPacks(rows);
           if (!requestedProject && !projectId) setProject(rows[0]?.projectId ?? "");
         }
@@ -295,36 +307,53 @@ export function FieldOfflineWorkspace({
 
   async function prepare() {
     if (!store || busy || dirty) return;
+    const epoch = ownerEpoch.current;
+    const current = () =>
+      alive.current && epoch === ownerEpoch.current && projectRef.current === projectId;
     setBusy(true);
     setError("");
     setNotice("");
     try {
       const id = await requireOfflineOnlineActor(actor ?? undefined);
-      if (!alive.current) return;
+      if (
+        !current() ||
+        actorRef.current !== actor ||
+        readOfflineActor() !== actor ||
+        (actor && id !== actor)
+      )
+        return;
       unlockOfflineActor(id);
       actorRef.current = id;
       setActor(id);
       if (!projectId)
         throw new Error("Åbn feltadgangen fra den sag, du vil have med på telefonen.");
       const downloaded = await downloadFieldWorkPack(id, projectId);
-      if (actorRef.current !== id || !alive.current) return;
+      if (!current() || actorRef.current !== id || readOfflineActor() !== id) return;
+      if (downloaded.actorId !== id || downloaded.projectId !== projectId)
+        throw new Error("Sagen svarer ikke til den aktive bruger og det valgte projekt.");
       await store.putPack(downloaded);
-      setPacks(await store.packs(id));
-      setPersistent((await navigator.storage?.persist?.().catch(() => false)) ?? false);
+      if (!current()) return;
+      const refreshed = await store.packs(id);
+      if (!current()) return;
+      setPacks(refreshed);
+      const persisted = await navigator.storage?.persist?.().catch(() => false);
+      if (!current()) return;
+      setPersistent(persisted ?? false);
       await prepareFieldOfflineShell();
-      if (actorRef.current !== id || !alive.current) return;
+      if (!current() || actorRef.current !== id || readOfflineActor() !== id) return;
       setShellReady(true);
       setNotice(
         "Sagen og programfilerne er gemt til feltbrug. Bogmærk denne side, før du tager afsted.",
       );
     } catch (e) {
+      if (!current()) return;
       setError(
         e instanceof Error && e.message !== "retry" && e.message !== "blocked"
           ? e.message
           : "Klargøring kræver net og samme brugers aktive login. Gå til dashboardet og log ind.",
       );
     } finally {
-      if (alive.current) setBusy(false);
+      if (alive.current && epoch === ownerEpoch.current) setBusy(false);
     }
   }
   return (
@@ -430,7 +459,9 @@ export function FieldOfflineWorkspace({
         )}
         <button
           className={primary}
-          disabled={!store || !online || busy || dirty}
+          disabled={!store || (!online && !busy) || dirty}
+          aria-busy={busy}
+          aria-disabled={busy || undefined}
           onClick={() => void prepare()}
         >
           {busy
@@ -439,10 +470,12 @@ export function FieldOfflineWorkspace({
               ? "Opdater sagen til offlinebrug"
               : "Klargør sagen til offlinebrug"}
         </button>
-        <p className="text-sm text-muted-foreground">
-          {shellReady
-            ? "Programfiler til offlinebrug er gemt."
-            : "Klargør med net, før du lukker siden eller tager telefonen offline."}
+        <p role="status" className="text-sm text-muted-foreground">
+          {busy
+            ? "Gemmer sag og programfiler. Vent på bekræftelsen, før du går offline."
+            : shellReady
+              ? "Programfiler til offlinebrug er gemt."
+              : "Klargør med net, før du lukker siden eller tager telefonen offline."}
         </p>
         {persistent === false && (
           <p className="text-sm">
@@ -704,7 +737,7 @@ function OfflinePhotos({
     setBusy(true);
     onBusy(true);
     setUnsaved(files);
-    setMessage("");
+    setMessage("Gemmer på telefonen. Hold siden åben.");
     let count = 0;
     try {
       for (const file of files) {
@@ -733,7 +766,12 @@ function OfflinePhotos({
           throw new Error("Brugeren er skiftet. Filen er ikke bekræftet gemt.");
         await store.enqueue(item, file);
         count++;
-        setMessage(`${count} af ${files.length} originaler er gemt på telefonen.`);
+        setMessage(
+          `${count} af ${files.length} originaler er gemt på telefonen. ` +
+            (count < files.length
+              ? "Gemmer på telefonen. Hold siden åben."
+              : "Afvent serverens kvittering i Telefonens kø."),
+        );
         onSaved();
       }
     } catch (e) {

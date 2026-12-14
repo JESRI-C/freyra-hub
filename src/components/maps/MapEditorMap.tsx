@@ -43,6 +43,8 @@ export interface MapEditorMapProps {
   lat: number;
   lng: number;
   initialZoom?: number;
+  /** Observe settled views without making pan and zoom controlled props. */
+  onViewportChange?: (view: { lat: number; lng: number; zoom: number }) => void;
   initialBaseLayer?: BaseLayer;
   readOnly?: boolean;
   locationPoints?: Array<{
@@ -61,6 +63,7 @@ export interface MapEditorMapProps {
   sensors?: MapDevice[];
   droneUploadPoints?: DroneUploadMapPoint[];
   onDronePhotoClick?: (photoId: string) => void;
+  selectedDronePhotoId?: string | null;
   fitDroneUploads?: boolean;
   showSensors?: boolean;
   showDroneUploads?: boolean;
@@ -251,6 +254,7 @@ export function MapEditorMap({
   sensors = [],
   droneUploadPoints = [],
   onDronePhotoClick,
+  selectedDronePhotoId,
   fitDroneUploads = false,
   showSensors = true,
   showDroneUploads = true,
@@ -270,6 +274,7 @@ export function MapEditorMap({
   onBoundaryEditStateChange,
   onMeasurement,
   initialZoom = 15,
+  onViewportChange,
   initialBaseLayer = "satellite",
   readOnly = false,
   locationPoints = [],
@@ -726,8 +731,9 @@ export function MapEditorMap({
   useEffect(() => {
     if (!mapRef.current || !ready) return;
     (async () => {
+      const map = mapRef.current;
       const L = await import("leaflet");
-      const map = mapRef.current!;
+      if (!map || mapRef.current !== map) return;
       if (layersRef.current.base) map.removeLayer(layersRef.current.base);
       const bl = BASE_LAYERS[baseLayer];
       layersRef.current.base = L.tileLayer(bl.url, {
@@ -742,8 +748,9 @@ export function MapEditorMap({
   useEffect(() => {
     if (!mapRef.current || !ready) return;
     (async () => {
+      const map = mapRef.current;
       const L = await import("leaflet");
-      const map = mapRef.current!;
+      if (!map || mapRef.current !== map) return;
       layersRef.current.editHandler?.disable();
       layersRef.current.editHandler = null;
       setIsEditing(false);
@@ -780,8 +787,9 @@ export function MapEditorMap({
   useEffect(() => {
     if (!mapRef.current || !ready) return;
     (async () => {
+      const map = mapRef.current;
       const L = await import("leaflet");
-      const map = mapRef.current!;
+      if (!map || mapRef.current !== map) return;
       if (layersRef.current.zones) map.removeLayer(layersRef.current.zones);
       const group = new L.FeatureGroup().addTo(map);
       layersRef.current.zones = group;
@@ -807,8 +815,9 @@ export function MapEditorMap({
   useEffect(() => {
     if (!mapRef.current || !ready) return;
     (async () => {
+      const map = mapRef.current;
       const L = await import("leaflet");
-      const map = mapRef.current!;
+      if (!map || mapRef.current !== map) return;
       if (layersRef.current.p3) map.removeLayer(layersRef.current.p3);
       if (!showParagraph3) return;
       const group = new L.FeatureGroup().addTo(map);
@@ -834,8 +843,9 @@ export function MapEditorMap({
   useEffect(() => {
     if (!mapRef.current || !ready) return;
     (async () => {
+      const map = mapRef.current;
       const L = await import("leaflet");
-      const map = mapRef.current!;
+      if (!map || mapRef.current !== map) return;
       if (layersRef.current.wl) map.removeLayer(layersRef.current.wl);
       if (!showWatercourses) return;
       const group = new L.FeatureGroup().addTo(map);
@@ -866,8 +876,9 @@ export function MapEditorMap({
   useEffect(() => {
     if (!mapRef.current || !ready) return;
     (async () => {
+      const map = mapRef.current;
       const L = await import("leaflet");
-      const map = mapRef.current!;
+      if (!map || mapRef.current !== map) return;
       if (layersRef.current.ndvi) {
         map.removeLayer(layersRef.current.ndvi);
         layersRef.current.ndvi = null;
@@ -930,6 +941,31 @@ export function MapEditorMap({
     };
   }, [showSensors, sensors, ready]);
 
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!map || !ready || !onViewportChange) return;
+    function remember() {
+      if (!map || mapRef.current !== map) return;
+      const center = map.getCenter();
+      const { lat, lng } = Math.abs(center.lng) > 180 ? center.wrap() : center;
+      const zoom = map.getZoom();
+      if (
+        Number.isFinite(lat) &&
+        Number.isFinite(lng) &&
+        Number.isFinite(zoom) &&
+        Math.abs(lat) <= 90 &&
+        Math.abs(lng) <= 180 &&
+        zoom >= 0 &&
+        zoom <= 19
+      )
+        onViewportChange?.({ lat, lng, zoom });
+    }
+    map.on("moveend", remember);
+    return () => {
+      map.off("moveend", remember);
+    };
+  }, [ready, onViewportChange]);
+
   // ── Rå dronefoto-positioner ────────────────────────────────────────────────
   useEffect(() => {
     if (!mapRef.current || !ready) return;
@@ -964,21 +1000,29 @@ export function MapEditorMap({
           return;
         }
 
-        L.circleMarker([pointLat, pointLng], {
-          radius: 7,
-          color: "#ffffff",
-          weight: 2,
-          fillColor: "#f59e0b",
+        const selected = point.uploadId === selectedDronePhotoId;
+        const marker = L.circleMarker([pointLat, pointLng], {
+          radius: selected ? 10 : 7,
+          color: selected ? "#102d25" : "#ffffff",
+          weight: selected ? 3 : 2,
+          fillColor: selected ? "#5eead4" : "#f59e0b",
           fillOpacity: 0.95,
-        })
-          .bindPopup(buildDroneUploadPopup(point))
-          .on("click", () => onDronePhotoClick?.(point.uploadId))
-          .addTo(group);
+        });
+        // Opening a review must not auto-pan the map to a second, hidden popup.
+        if (!onDronePhotoClick || selectedDronePhotoId === undefined)
+          marker.bindPopup(buildDroneUploadPopup(point));
+        if (onDronePhotoClick) marker.on("click", () => onDronePhotoClick(point.uploadId));
+        marker.addTo(group);
       });
 
       if (disposed || mapRef.current !== map || group.getLayers().length === 0) return;
       group.addTo(map);
-      if (fitDroneUploads) map.fitBounds(group.getBounds(), { padding: [24, 24], maxZoom: 18 });
+      if (fitDroneUploads)
+        map.fitBounds(group.getBounds(), {
+          padding: [24, 24],
+          maxZoom: 18,
+          ...(onViewportChange && { animate: false }),
+        });
       nextGroup = group;
       layers.droneUploads = group;
     })();
@@ -990,7 +1034,16 @@ export function MapEditorMap({
         layers.droneUploads = null;
       }
     };
-  }, [droneUploadPoints, projectId, ready, showDroneUploads, onDronePhotoClick, fitDroneUploads]);
+  }, [
+    droneUploadPoints,
+    projectId,
+    ready,
+    showDroneUploads,
+    onDronePhotoClick,
+    selectedDronePhotoId,
+    fitDroneUploads,
+    onViewportChange,
+  ]);
 
   // ── Center override (from address search) ─────────────────────────────────────
   useEffect(() => {
@@ -1060,8 +1113,9 @@ export function MapEditorMap({
   useEffect(() => {
     if (!mapRef.current || !ready) return;
     (async () => {
+      const map = mapRef.current;
       const L = await import("leaflet");
-      const map = mapRef.current!;
+      if (!map || mapRef.current !== map) return;
       const active = new Set((wmsOverlays ?? []).map((o) => o.id));
       // Remove overlays that are no longer active
       layersRef.current.wms.forEach((layer, id) => {
@@ -1290,8 +1344,9 @@ export function MapEditorMap({
   useEffect(() => {
     if (!mapRef.current || !ready) return;
     (async () => {
+      const map = mapRef.current;
       const L = await import("leaflet");
-      const map = mapRef.current!;
+      if (!map || mapRef.current !== map) return;
       if (layersRef.current.addressMarker) {
         map.removeLayer(layersRef.current.addressMarker);
         layersRef.current.addressMarker = null;
@@ -1314,8 +1369,9 @@ export function MapEditorMap({
   useEffect(() => {
     if (!mapRef.current || !ready) return;
     (async () => {
+      const map = mapRef.current;
       const L = await import("leaflet");
-      const map = mapRef.current!;
+      if (!map || mapRef.current !== map) return;
       if (layersRef.current.preview) {
         map.removeLayer(layersRef.current.preview);
         layersRef.current.preview = null;

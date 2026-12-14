@@ -16,6 +16,7 @@ import {
 import { getMyProjectRole, permissionsFor } from "@/services/project-members-service";
 import { latestEntries, type EntryKind } from "@/lib/project-workspace";
 import { WorkspaceEntries } from "./WorkspaceEntries";
+import { PortfolioEvidence } from "./PortfolioEvidence";
 import { ActionItem } from "@/components/project/ActionItem";
 import { DataSourcesPanel } from "@/components/project/DataSourcesPanel";
 import { AuditTrailPanel } from "@/components/audit/AuditTrailPanel";
@@ -310,6 +311,19 @@ function WorkspaceContent({
               Effektmål for det valgte projekt findes under Indikatorer. Forskellige enheder
               summeres ikke.
             </p>
+          </Resource>
+        </Panel>
+      )}
+      {page === "impact/portfolio" && (
+        <Panel title="Internt overblik for den valgte sag">
+          <Resource name="entries" data={data}>
+            <Resource name="units" data={data}>
+              <PortfolioEvidence
+                scope={scope}
+                entries={data.entries ?? []}
+                units={data.units ?? []}
+              />
+            </Resource>
           </Resource>
         </Panel>
       )}

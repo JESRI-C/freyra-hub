@@ -81,7 +81,7 @@ function ellipsize(pdf: jsPDF, text: string, width: number) {
 
 const num = (n: number) => n.toLocaleString("da-DK");
 
-class Layout {
+export class ProjectReportLayout {
   pdf: jsPDF;
   y = CONTENT_TOP;
   constructor(private reportLabel: string) {
@@ -300,7 +300,7 @@ const ACTION_LIMIT = 20;
 
 export function renderProjectReportPdf(input: ProjectReportPdfInput): jsPDF {
   const { project, sites, actions, indicators, reportType, title, generatedAt } = input;
-  const L = new Layout(TYPE_LABEL[reportType]);
+  const L = new ProjectReportLayout(TYPE_LABEL[reportType]);
   const generated = generatedAt.toLocaleString("da-DK");
 
   L.titleArea(`Kladde: ${title}`, [

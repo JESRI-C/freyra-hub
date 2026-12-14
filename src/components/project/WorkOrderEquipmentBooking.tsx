@@ -242,6 +242,7 @@ export function WorkOrderEquipmentBooking({
       }
       attempt.current = undefined;
       void cache.invalidateQueries({ queryKey: ["project-equipment-bookings", actorId, scope] });
+      void cache.invalidateQueries({ queryKey: ["work-order-usage", actorId, scope, actionId] });
       void cache.invalidateQueries({ queryKey: ["work-equipment-availability", actorId] });
       await bookings.refetch();
     } catch (failure) {

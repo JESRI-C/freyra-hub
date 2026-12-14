@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { z } from "zod";
 import { createActorBoundSupabaseClient } from "@/lib/supabase/client";
@@ -66,6 +66,7 @@ export function EquipmentCustodyActions({
   showReservation?: boolean;
 }) {
   const [busy, setBusy] = useState(false);
+  const cache = useQueryClient();
   const [error, setError] = useState("");
   const [invitation, setInvitation] = useState<z.infer<typeof invitationReceipt>>();
   const [code, setCode] = useState("");
@@ -163,6 +164,7 @@ export function EquipmentCustodyActions({
         return;
       }
       receipt.parse(result.data);
+      void cache.invalidateQueries({ queryKey: ["work-order-usage", actorId, scope, actionId] });
       await state.refetch();
       attempt.current = null;
     } catch {

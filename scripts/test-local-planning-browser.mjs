@@ -2,8 +2,10 @@ import { spawn, execFileSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdir, open, readFile, unlink, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { parseEnv } from "node:util";
+import { createInterface } from "node:readline";
+import { parseEnv, stripVTControlCharacters } from "node:util";
 import { createClient } from "@supabase/supabase-js";
+import { checkFieldPhotoWorker } from "./check-disposable-field-preview.mjs";
 
 // Never point browser fixtures or an admin client at an existing workspace.
 if (process.env.CI !== "true" || process.argv.slice(2).join(" ") !== "--disposable-local")
@@ -28,7 +30,7 @@ if (
 
 const output = resolve("tmp/planning-e2e");
 await mkdir(output, { recursive: true });
-console.log(`::add-mask::${local.SERVICE_ROLE_KEY}`);
+if (process.env.GITHUB_ACTIONS === "true") console.log(`::add-mask::${local.SERVICE_ROLE_KEY}`);
 const admin = createClient(local.API_URL, local.SERVICE_ROLE_KEY, {
   auth: { persistSession: false, autoRefreshToken: false },
 });
@@ -41,7 +43,7 @@ async function user(name) {
     email: `planning-${randomUUID()}@example.test`,
     password: randomBytes(24).toString("base64url") + "!Aa1",
   };
-  console.log(`::add-mask::${credentials.password}`);
+  if (process.env.GITHUB_ACTIONS === "true") console.log(`::add-mask::${credentials.password}`);
   const created = await checked(
     await admin.auth.admin.createUser({
       ...credentials,
@@ -55,6 +57,8 @@ async function user(name) {
 const manager = await user("Syntetisk planlægger");
 const field = await user("Syntetisk medarbejder");
 const registryAdmin = await user("Syntetisk kundeadministrator");
+// Real local Auth session, deliberately excluded from all memberships and assignments.
+const outsider = await user("Syntetisk udenforstående");
 const organizationId = randomUUID();
 const projectIds = [randomUUID(), randomUUID(), randomUUID()];
 const actionIds = Array.from({ length: 6 }, () => randomUUID());
@@ -400,6 +404,12 @@ for (const index of [0, 1, 4, 5]) {
   }
 }
 await actor.auth.signOut();
+const outsiderMemberships = await checked(
+  await admin.from("project_members").select("project_id").eq("user_id", outsider.id).limit(1),
+  "verify outsider has no project memberships",
+);
+if (outsiderMemberships.length !== 0)
+  throw new Error("The synthetic outsider must not belong to a project.");
 await writeFile(
   resolve(output, "fixture.private.json"),
   JSON.stringify({
@@ -407,6 +417,7 @@ await writeFile(
     manager,
     field,
     registryAdmin,
+    outsider,
     collections,
     startActionId: actionIds[4],
     workflow,
@@ -428,6 +439,7 @@ const workerSecrets = resolve(".output/server/.dev.vars");
 let secretsCreated = false;
 let server;
 let browserExitCode = null;
+let workerPassed = false;
 try {
   // Offline program files are emitted only by a real build. A Vite development
   // server cannot establish the same service-worker readiness contract.
@@ -523,26 +535,57 @@ try {
     ["node_modules/@playwright/test/cli.js", "test", "--config", "playwright.planning.config.ts"],
     {
       env: { ...process.env, FREYRA_PLANNING_E2E: "disposable-local" },
-      stdio: "inherit",
+      stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
     },
   );
+  // Playwright failure details can contain form values, signed URLs and file contents.
+  // Publish only fixed checkpoints, failing test locations and result counts.
+  const checkpoints = new Set([
+    "map, keyboard, pointer and server start passed",
+    "original photo saved locally",
+    "offline reload restored the job, original and both cards",
+    "manager saw no employee drafts on the same phone online or offline",
+    "interrupted photo resumed from the confirmed six MiB offset",
+    "corrected job has exactly two distinct verified originals",
+    "case and original denied to outsider and signed-out reader",
+    "self-approval denied and submission unchanged",
+    "approval, PDF and all ZIP entries match submission two",
+    "lost photo receipt recovered with one verified upload",
+    "other jobs and version histories unchanged",
+  ]);
+  let passedTests = 0;
+  for (const input of [browser.stdout, browser.stderr]) {
+    createInterface({ input }).on("line", (raw) => {
+      const line = stripVTControlCharacters(raw).trim();
+      const step = line.match(/^workflow checkpoint: (.+)$/)?.[1];
+      if (checkpoints.has(step)) console.info(`workflow checkpoint: ${step}`);
+      const result = line.match(/^(\d+) (passed|failed|skipped|did not run|timed out)\b/);
+      if (result) {
+        console.info(`Browser acceptance: ${result[1]} ${result[2]}`);
+        if (result[2] === "passed") passedTests = Number(result[1]);
+      }
+      if (line.startsWith("at ") || /^\d+\) /.test(line)) {
+        const source = line.match(
+          /((?:customer-pages|customers|planning|workflow)-local\.spec|check-workflow-report)\.ts:(\d+):\d+/,
+        );
+        if (source)
+          console.error(`Browser acceptance failed in ${source[1]} at line ${source[2]}.`);
+      }
+    });
+  }
   browserExitCode = await new Promise((resolve, reject) => {
     browser.once("error", reject);
-    browser.once("exit", (code) => resolve(code ?? 1));
+    // Wait for the final summary to reach the output filters before checking it.
+    browser.once("close", (code) => resolve(code === 0 && passedTests !== 7 ? 1 : (code ?? 1)));
   });
-  if (browserExitCode !== 0) throw new Error("Disposable planning browser acceptance failed.");
+  if (browserExitCode !== 0) throw new Error("All seven disposable browser tests must pass.");
+  await checkFieldPhotoWorker(local, workflow, manager, outsider);
+  workerPassed = true;
 } finally {
   server?.kill("SIGTERM");
   await log.close();
   if (secretsCreated) await unlink(workerSecrets);
-  if (browserExitCode !== 0) {
-    let diagnostic = await readFile(resolve(output, "server.private.log"), "utf8");
-    for (const secret of [local.SERVICE_ROLE_KEY, local.ANON_KEY, manager.password, field.password])
-      diagnostic = diagnostic.split(secret).join("[REDACTED]");
-    diagnostic = diagnostic.replace(/\beyJ[\w-]+\.[\w-]+\.[\w-]+\b/g, "[REDACTED JWT]");
-    console.error(diagnostic.slice(-8000));
-  }
   await writeFile(
     resolve(output, "result.json"),
     JSON.stringify({
@@ -551,7 +594,8 @@ try {
       disposableLocal: true,
       sourceSha: process.env.GITHUB_SHA ?? null,
       browserExitCode,
-      passed: browserExitCode === 0,
+      workerPassed,
+      passed: browserExitCode === 0 && workerPassed,
     }),
   );
 }

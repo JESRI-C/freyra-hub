@@ -92,6 +92,47 @@ afterEach(() => {
   vi.useRealTimers();
 });
 describe("offline synchronization", () => {
+  it.each(["offline", "switched", "aborted"] as const)(
+    "keeps the original and postpones upload if %s while reading the photo",
+    async (interruption) => {
+      const f = await fixture(),
+        factory = new IDBFactory(),
+        first = await openFieldOfflineStore(factory),
+        deps = dependencies(),
+        controller = new AbortController();
+      await first.enqueue(f.item, f.blob);
+      const original = first.original.bind(first);
+      vi.spyOn(first, "original").mockImplementationOnce(async (actorId, id) => {
+        const blob = await original(actorId, id);
+        if (interruption === "offline") deps.online = () => false;
+        if (interruption === "switched") deps.isCurrent = () => false;
+        if (interruption === "aborted") controller.abort();
+        return blob;
+      });
+      await drainFieldOfflineQueue(first, actor, deps, controller.signal);
+      first.close();
+      expect(deps.sendPhoto).not.toHaveBeenCalled();
+
+      const reopened = await openFieldOfflineStore(factory);
+      try {
+        const [saved] = await reopened.items(actor);
+        expect(saved).toMatchObject({ id: f.item.id, state: "retry", leaseId: null });
+        expect(await (await reopened.original(actor, f.item.id))?.text()).toBe(
+          "untouched original",
+        );
+        vi.spyOn(Date, "now").mockReturnValue(saved.nextAttemptAt + 1);
+        const retry = dependencies();
+        retry.sendPhoto = vi.fn(async () => f.result);
+        expect(
+          await drainFieldOfflineQueue(reopened, actor, retry, new AbortController().signal),
+        ).toBe(1);
+        expect(retry.sendPhoto).toHaveBeenCalledTimes(1);
+        expect(await reopened.original(actor, f.item.id)).toBeNull();
+      } finally {
+        reopened.close();
+      }
+    },
+  );
   it("releases a hung authorization attempt to a bounded retry without sending bytes", async () => {
     const f = await fixture(),
       store = await openFieldOfflineStore(new IDBFactory()),
@@ -220,4 +261,34 @@ describe("offline synchronization", () => {
     expect(await store.original(actor, f.item.id)).not.toBeNull();
     store.close();
   });
+});
+
+describe("an interrupted original read", () => {
+  it.each(["offline", "switched", "aborted"])(
+    "retains the original without sending after %s",
+    async (event) => {
+      const f = await fixture();
+      const store = await openFieldOfflineStore(new IDBFactory());
+      const deps = dependencies();
+      const controller = new AbortController();
+      try {
+        await store.enqueue(f.item, f.blob);
+        const read = store.original.bind(store);
+        vi.spyOn(store, "original").mockImplementationOnce(async (owner, key) => {
+          const original = await read(owner, key);
+          if (event === "offline") deps.online = () => false;
+          if (event === "switched") deps.isCurrent = () => false;
+          if (event === "aborted") controller.abort();
+          return original;
+        });
+        deps.sendPhoto = vi.fn(async () => f.result);
+        await drainFieldOfflineQueue(store, actor, deps, controller.signal);
+        expect(deps.sendPhoto).not.toHaveBeenCalled();
+        expect((await store.items(actor))[0].state).toBe("retry");
+        expect(await (await read(actor, f.item.id))?.text()).toBe("untouched original");
+      } finally {
+        store.close();
+      }
+    },
+  );
 });

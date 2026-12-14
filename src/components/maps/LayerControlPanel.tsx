@@ -42,7 +42,7 @@ export function LayerControlPanel({
     <Card className={className}>
       <CardHeader
         title="Kortlag"
-        subtitle={`${visibleSlugs.size} af ${layers.length} lag aktive`}
+        subtitle={`${layers.filter((layer) => visibleSlugs.has(layer.slug)).length} af ${layers.length} lag aktive`}
         action={<Layers className="h-4 w-4 text-muted-foreground" />}
       />
       <div className="px-5 pb-4 divide-y">

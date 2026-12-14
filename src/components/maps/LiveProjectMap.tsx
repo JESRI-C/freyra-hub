@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import type { ReachOverlay } from "./ReachMap";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useMapContainerResize } from "@/hooks/use-map-container-resize";
 import type { GeoJSON as LeafletGeoJSON, Map as LeafletMap, PathOptions } from "leaflet";
 import "leaflet/dist/leaflet.css";
@@ -45,6 +46,7 @@ export interface NatureLayerGeoJSON {
 }
 
 export interface LiveProjectMapProps {
+  reach?: ReachOverlay;
   geometry: ProjectGeometry;
   projectName: string;
   projectId: string;
@@ -208,6 +210,7 @@ export function LiveProjectMap({
   copernicusData,
   paragraph3GeoJSON,
   watercoursesGeoJSON,
+  reach,
 }: LiveProjectMapProps) {
   const mapRef = useRef<HTMLDivElement>(null);
   const mapInstance = useRef<LeafletMap | null>(null);
@@ -218,8 +221,6 @@ export function LiveProjectMap({
   // Sensor markers are stored as individual marker refs — we just store the
   // marker layer group instance here.
   const sensorGroupRef = useRef<import("leaflet").LayerGroup | null>(null);
-  const paragraph3LayerRef = useRef<LeafletGeoJSON | null>(null);
-  const watercoursesLayerRef = useRef<LeafletGeoJSON | null>(null);
 
   const [activeBuffer, setActiveBuffer] = useState<ActiveBuffer>("none");
   const [showMedia, setShowMedia] = useState(true);
@@ -412,22 +413,20 @@ export function LiveProjectMap({
     };
   }, [mapReady, mediaItems, droneUploadPoints, showMedia]);
 
-  // ── Natur-lag (§3 + vandløb) — synces med props ───────────────────────────
-  useEffect(() => {
-    if (!mapReady || !mapInstance.current) return;
+  // Remove both overlays before the next paint, even if a Leaflet import is still pending.
+  useLayoutEffect(() => {
     const map = mapInstance.current;
+    if (!mapReady || !map || (!paragraph3GeoJSON && !watercoursesGeoJSON)) return;
     let cancelled = false;
+    let nature: LeafletGeoJSON | undefined;
+    let water: LeafletGeoJSON | undefined;
 
     (async () => {
       const L = await import("leaflet");
-      if (cancelled || !mapInstance.current) return;
+      if (cancelled || mapInstance.current !== map) return;
 
-      if (paragraph3LayerRef.current) {
-        map.removeLayer(paragraph3LayerRef.current);
-        paragraph3LayerRef.current = null;
-      }
       if (paragraph3GeoJSON && paragraph3GeoJSON.features.length > 0) {
-        paragraph3LayerRef.current = L.geoJSON(paragraph3GeoJSON as never, {
+        nature = L.geoJSON(paragraph3GeoJSON as never, {
           style: { color: "#16A34A", weight: 1.5, fillColor: "#22C55E", fillOpacity: 0.25 },
           onEachFeature: (feature, layer) => {
             const t = (feature.properties as Record<string, unknown>)["natureType"];
@@ -443,12 +442,8 @@ export function LiveProjectMap({
         }).addTo(map);
       }
 
-      if (watercoursesLayerRef.current) {
-        map.removeLayer(watercoursesLayerRef.current);
-        watercoursesLayerRef.current = null;
-      }
       if (watercoursesGeoJSON && watercoursesGeoJSON.features.length > 0) {
-        watercoursesLayerRef.current = L.geoJSON(watercoursesGeoJSON as never, {
+        water = L.geoJSON(watercoursesGeoJSON as never, {
           style: { color: "#0EA5E9", weight: 2, opacity: 0.85 },
           onEachFeature: (feature, layer) => {
             const navn = (feature.properties as Record<string, unknown>)["navn"];
@@ -465,6 +460,8 @@ export function LiveProjectMap({
 
     return () => {
       cancelled = true;
+      nature?.remove();
+      water?.remove();
     };
   }, [mapReady, paragraph3GeoJSON, watercoursesGeoJSON]);
 
@@ -504,6 +501,38 @@ export function LiveProjectMap({
       if (sensorGroupRef.current === group) sensorGroupRef.current = null;
     };
   }, [showSensors, showDeviceLayer, sensors, mapReady]);
+
+  // Private versioned reaches are independent of public watercourse features.
+  useEffect(() => {
+    const map = mapInstance.current;
+    if (!mapReady || !map || !reach) return;
+    let cancelled = false;
+    let group: import("leaflet").LayerGroup | undefined;
+    void import("leaflet").then((L) => {
+      if (cancelled || mapInstance.current !== map) return;
+      group = L.layerGroup().addTo(map);
+      for (const line of reach.lines) {
+        const selected = reach.selected === line.id;
+        const path = L.polyline(
+          line.points.map(([lng, lat]): [number, number] => [lat, lng]),
+          {
+            color: selected ? "#b45309" : "#075985",
+            weight: selected ? 9 : 6,
+          },
+        ).addTo(group);
+        path.on("click", () => reach.select(line.id));
+      }
+      if (reach.point) {
+        L.circleMarker([reach.point.lat, reach.point.lng], { radius: 7, color: "#7e22ce" })
+          .bindTooltip("Valgt kildefoto")
+          .addTo(group);
+      }
+    });
+    return () => {
+      cancelled = true;
+      if (group && mapInstance.current === map && map.hasLayer(group)) map.removeLayer(group);
+    };
+  }, [mapReady, reach]);
 
   // ─── No geometry fallback ─────────────────────────────────────────────────
   if (!canShowMap) {

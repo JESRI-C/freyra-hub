@@ -472,4 +472,33 @@ describe("kundens sammenhængende arbejdsrum", () => {
     expect(host.textContent).not.toContain("Ingen kunder i denne visning");
     expect(host.textContent).not.toContain("Opret kunde");
   });
+
+  it("åbner en læsbar sag direkte fra kundens reference", async () => {
+    m.load.mockImplementation(async ({ data }: { data: CustomerQuery }) =>
+      data.operation === "list" && data.search === "NORD-2026"
+        ? {
+            organizationId: m.org,
+            canManage: true,
+            rows: [
+              {
+                ...detail().customer,
+                matchedCase: { projectId: id(75), number: "S-75", customerReference: "NORD-2026" },
+              },
+            ],
+            hasMore: false,
+          }
+        : loaded(data),
+    );
+    await render();
+    await change("Søg kunder", "NORD-2026");
+    await flush();
+    await vi.waitFor(() =>
+      expect(host.querySelector(`a[href="/app/projects/${id(75)}"]`)?.textContent).toContain(
+        "S-75 · NORD-2026",
+      ),
+    );
+    await change("Søg kunder", "SKJULT");
+    await flush();
+    expect(host.querySelector(`a[href="/app/projects/${id(75)}"]`)).toBeNull();
+  });
 });

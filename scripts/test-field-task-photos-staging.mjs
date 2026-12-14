@@ -199,6 +199,7 @@ async function loginPage(identity) {
 }
 async function openMyTask() {
   await page.goto(base + "/opgaver", { waitUntil: "domcontentloaded" });
+  await page.getByRole("button", { name: "Søg efter opgave", exact: true }).click();
   await page.getByRole("searchbox", { name: "Find opgave efter titel" }).fill(fixture.run);
   await page.getByRole("button", { name: "Søg", exact: true }).click();
   const card = page.getByRole("article").filter({

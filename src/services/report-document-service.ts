@@ -1,3 +1,4 @@
+import { observationSection, rememberStoredRevision, rejectModelData } from "@/lib/report-evidence";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { supabase } from "@/integrations/supabase/client";
 import {
@@ -64,9 +65,18 @@ export async function getReportRevisions(
     .eq("report_id", reportId)
     .order("version", { ascending: false });
   if (error) throw new Error(error.message);
-  return (data ?? []).map(
+  const rows = (data ?? []).map(
     (row) => ({ ...row, content: ReportContentSchema.parse(row.content) }) as ReportRevision,
   );
+  const verify = observationVerifier(projectId, organizationId);
+  for (const row of rows) {
+    if (row.status === "approved" && observationSection(row.content)) {
+      // A stale historical version must not block opening a newer revision.
+      if (!(await verify(row.content, row.created_at))) continue;
+    }
+    rememberStoredRevision(row);
+  }
+  return rows;
 }
 export async function saveReportDocument(input: {
   organizationId: string;
@@ -76,7 +86,20 @@ export async function saveReportDocument(input: {
   status: ReportStatus;
   content: ReportContent;
 }): Promise<ReportRevision> {
+  input = structuredClone(input);
+  rejectModelData(input.content);
   validateReportRevision(input.content, input.status);
+  if (
+    input.status === "approved" &&
+    observationSection(input.content) &&
+    !(await observationVerifier(input.projectId, input.organizationId)(
+      input.content,
+      new Date().toISOString(),
+    ))
+  )
+    throw new Error(
+      "Genindlæs fagligt godkendte observationer og deres originale kilder før godkendelse.",
+    );
   const { data, error } = await db().rpc("save_report_revision", {
     _report_id: input.reportId,
     _organization_id: input.organizationId,
@@ -91,7 +114,15 @@ export async function saveReportDocument(input: {
   if (error) throw new Error(`Rapporten blev ikke gemt: ${error.message}`);
   if (!data?.id || !data?.report_id)
     throw new Error("Serveren returnerede ingen gemt rapportversion.");
-  return { ...data, content: ReportContentSchema.parse(data.content) } as ReportRevision;
+  const saved = { ...data, content: ReportContentSchema.parse(data.content) } as ReportRevision;
+  if (
+    saved.status === "approved" &&
+    observationSection(saved.content) &&
+    (input.status !== "approved" ||
+      JSON.stringify(saved.content) !== JSON.stringify(ReportContentSchema.parse(input.content)))
+  )
+    throw new Error("Rapporten er ændret. Hent den gemte version igen.");
+  return rememberStoredRevision(saved);
 }
 export async function saveApprovedWorkOrderReport(input: {
   organizationId: string;
@@ -118,7 +149,7 @@ export async function saveApprovedWorkOrderReport(input: {
     content.workOrderApproval.reviewId !== input.reviewId
   )
     throw new Error("Rapportens afleveringsgrundlag stemmer ikke.");
-  return { ...data, content } as ReportRevision;
+  return rememberStoredRevision({ ...data, content } as ReportRevision);
 }
 async function sourcePages<T>(
   table: string,
@@ -368,7 +399,14 @@ export async function loadReviewedReportObservations(projectId: string, organiza
 
   return rows.flatMap((row) => {
     const review = row.watercourse_observation_reviews;
-    if (!review?.approved_at) return [];
+    if (
+      !review?.approved_at ||
+      !Number.isFinite(Date.parse(review.approved_at)) ||
+      !review.approved_by?.trim() ||
+      (row.created_at && Date.parse(review.approved_at) < Date.parse(row.created_at)) ||
+      !row.source_ids.length
+    )
+      return [];
     const line = row.watercourse_versions;
     const segment = line?.segments.find(({ id }) => id === row.segment_id);
     if (
@@ -391,6 +429,7 @@ export async function loadReviewedReportObservations(projectId: string, organiza
     }[row.determination_level];
     return [
       {
+        approvedAt: review.approved_at,
         comparison: pair?.afterId ? pair : null,
         screening: row.determination_level !== "observed",
         sourceIds,
@@ -403,4 +442,45 @@ export async function loadReviewedReportObservations(projectId: string, organiza
       },
     ];
   });
+}
+
+// Match complete rendered observations, never a phrase or a species name.
+// Permit a historical subset even after new observations have been imported.
+function observationVerifier(projectId: string, organizationId: string) {
+  const load = () =>
+    Promise.all([
+      loadReviewedReportObservations(projectId, organizationId),
+      loadReportSources(projectId),
+    ]);
+  let data: ReturnType<typeof load> | undefined;
+  return async (content: ReportContent, at: string) => {
+    const section = observationSection(content);
+    if (!section?.reviewed || !Number.isFinite(Date.parse(at))) return false;
+    const [observations, sources] = await (data ??= load());
+    const ids = new Set<string>();
+    let rest = section.text;
+    for (const row of observations) {
+      if (row.screening || Date.parse(row.approvedAt) > Date.parse(at)) continue;
+      if (rest !== row.text && !rest.startsWith(row.text + "\n\n")) continue;
+      row.sourceIds.forEach((id) => ids.add(id));
+      if (rest === row.text) {
+        rest = "";
+        break;
+      }
+      rest = rest.slice(row.text.length + 2);
+      if (!rest) return false;
+    }
+    if (rest || !ids.size || section.sourceIds.length !== ids.size) return false;
+    return [...ids].every((id) => {
+      const current = sources.find((s) => s.id === id);
+      const frozen = content.sources.find((s) => s.id === id);
+      return (
+        section.sourceIds.includes(id) &&
+        !!current?.checksum &&
+        current.checksum === frozen?.checksum &&
+        current.version === frozen.version &&
+        JSON.stringify(current.photoPointReview) === JSON.stringify(frozen.photoPointReview)
+      );
+    });
+  };
 }

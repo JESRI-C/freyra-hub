@@ -1,5 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-const mocks = vi.hoisted(() => ({ rpc: vi.fn(), tus: vi.fn(), verify: vi.fn() }));
+const mocks = vi.hoisted(() => ({
+  sessionId: "fd300000-0000-4000-8000-000000000001",
+  rpc: vi.fn(),
+  tus: vi.fn(),
+  verify: vi.fn(),
+}));
 vi.mock("@/lib/supabase/client", () => ({
   createActorBoundSupabaseClient: () => ({ rpc: mocks.rpc }),
   supabase: {
@@ -8,7 +13,7 @@ vi.mock("@/lib/supabase/client", () => ({
       getSession: async () => ({
         data: {
           session: {
-            user: { id: "fd300000-0000-4000-8000-000000000001" },
+            user: { id: mocks.sessionId },
             access_token: "synthetic-token",
           },
         },
@@ -36,6 +41,7 @@ const input = () => ({
 });
 beforeEach(() => {
   vi.resetAllMocks();
+  mocks.sessionId = received.created_by;
   mocks.verify.mockResolvedValue(verified);
   mocks.tus.mockResolvedValue(undefined);
 });
@@ -106,4 +112,36 @@ describe("resumable field uploads", () => {
     await expect(uploadFieldPhoto(input())).rejects.toThrow("matcher ikke");
     expect(mocks.tus).not.toHaveBeenCalled();
   });
+});
+
+it.each(["missing", "found"])(
+  "stops after account change during the finalize probe (%s)",
+  async (mode) => {
+    mocks.rpc
+      .mockResolvedValueOnce({ data: [draft], error: null })
+      .mockImplementationOnce(async () => {
+        mocks.sessionId = "fd300000-0000-4000-8000-000000000002";
+        return mode === "missing"
+          ? { data: null, error: { code: "P0002" } }
+          : { data: [received], error: null };
+      });
+    await expect(uploadFieldPhoto(input())).rejects.toThrow("Sessionen");
+    expect(mocks.tus).not.toHaveBeenCalled();
+    expect(mocks.verify).not.toHaveBeenCalled();
+  },
+);
+
+it("recovers both an unacknowledged finalize and a lost verification without reupload", async () => {
+  mocks.rpc
+    .mockResolvedValueOnce({ data: [draft], error: null })
+    .mockResolvedValueOnce({ data: null, error: { code: "P0002" } })
+    .mockRejectedValueOnce(new Error("lost finalize"))
+    .mockResolvedValueOnce({ data: [draft], error: null })
+    .mockResolvedValueOnce({ data: [received], error: null })
+    .mockResolvedValueOnce({ data: [received], error: null });
+  mocks.verify.mockRejectedValueOnce(new Error("lost verification"));
+  await expect(uploadFieldPhoto(input())).rejects.toThrow("lost finalize");
+  await expect(uploadFieldPhoto(input())).rejects.toThrow("lost verification");
+  expect((await uploadFieldPhoto(input())).receipt).toEqual(verified);
+  expect(mocks.tus).toHaveBeenCalledOnce();
 });

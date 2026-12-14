@@ -1,4 +1,5 @@
 import React from "react";
+import { REPORT_TEMPLATES } from "@/lib/report-templates";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 const state = vi.hoisted(() => ({
@@ -93,13 +94,15 @@ describe("municipal report customer boundaries", () => {
     expect(state.query.mock.calls.every(([options]) => !options.enabled)).toBe(true);
     expect(html).not.toContain("Syntetisk projekt");
   });
-  it("shows an empty library and all ten reusable templates without claiming approval", async () => {
+  it("shows an empty library and all twelve reusable templates without claiming approval", async () => {
     const { Route } = await imports[0]();
     const html = renderToStaticMarkup(
       React.createElement(Route.options.component as React.ComponentType),
     );
     expect(html).toContain("Der er endnu ingen gemte rapporter for projektet.");
-    expect(html.split('href="/app/reports/new"').length - 1).toBe(10);
+    expect(REPORT_TEMPLATES).toHaveLength(12);
+    expect(html.split('href="/app/reports/new"').length - 1).toBe(REPORT_TEMPLATES.length);
+    for (const template of REPORT_TEMPLATES) expect(html).toContain(template.label);
     expect(html).toContain("Manglende");
     expect(html).not.toContain("Godkendt");
   });

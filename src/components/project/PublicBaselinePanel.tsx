@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { useAuth } from "@/lib/auth";
 import { AdvancedSettings } from "@/components/redesign/AdvancedSettings";
 import { Link } from "@tanstack/react-router";
 import { useServerFn } from "@tanstack/react-start";
@@ -13,6 +14,7 @@ import type { Project } from "@/lib/supabase/types";
 import { validateProjectPolygon } from "@/services/geo-service";
 import { VerificationPlanPanel } from "./VerificationPlanPanel";
 import { BaselineSourceData } from "./BaselineSourceData";
+import { EnvironmentalLayers } from "@/components/maps/EnvironmentalLayers";
 
 const statusLabels: Record<string, string> = {
   complete: "Tilgængelig",
@@ -68,19 +70,45 @@ export function PublicBaselinePanel({
   const listBaselines = useServerFn(listProjectBaselines);
   const getBaseline = useServerFn(getProjectBaseline);
 
+  const { user, orgId, loading, refreshing, authError } = useAuth();
+  const canRead =
+    !!user?.id &&
+    !!orgId &&
+    orgId === project.organization_id &&
+    !loading &&
+    !refreshing &&
+    !authError;
+  const scope = [user?.id, orgId] as const;
+  const freshRead = { retry: false, staleTime: 0, gcTime: 0, refetchOnMount: "always" } as const;
   const versions = useQuery({
-    queryKey: ["public-baselines", project.id],
+    queryKey: ["public-baselines", project.id, ...scope],
     queryFn: () => listBaselines({ data: { projectId: project.id } }),
-    retry: false,
+    enabled: canRead,
+    ...freshRead,
   });
-  const activeId = awaitingPinnedSnapshot
-    ? null
-    : (pinnedSnapshotId ?? selectedId ?? versions.data?.[0]?.id ?? null);
+  // A refetch error can leave the last successful data on both queries.
+  const available =
+    canRead &&
+    !versions.error &&
+    !versions.isPending &&
+    !versions.isFetching &&
+    !versions.isPaused &&
+    !versions.isPlaceholderData &&
+    versions.data?.every((version) => version.projectId === project.id)
+      ? versions.data
+      : undefined;
+  const activeId =
+    awaitingPinnedSnapshot || !available
+      ? null
+      : (pinnedSnapshotId ??
+        available.find((version) => version.id === selectedId)?.id ??
+        available[0]?.id ??
+        null);
   const saved = useQuery({
-    queryKey: ["public-baseline", project.id, activeId],
+    queryKey: ["public-baseline", project.id, activeId, ...scope],
     queryFn: () => getBaseline({ data: { projectId: project.id, snapshotId: activeId! } }),
     enabled: activeId !== null,
-    retry: false,
+    ...freshRead,
   });
 
   const create = useMutation({
@@ -95,7 +123,7 @@ export function PublicBaselinePanel({
     onSuccess: async (snapshot) => {
       pendingRequest.current = null;
       setSelectedId(snapshot.id);
-      queryClient.setQueryData(["public-baseline", project.id, snapshot.id], snapshot);
+      queryClient.setQueryData(["public-baseline", project.id, snapshot.id, ...scope], snapshot);
       await queryClient.invalidateQueries({ queryKey: ["public-baselines", project.id] });
     },
     retry: false,
@@ -103,7 +131,15 @@ export function PublicBaselinePanel({
 
   const error = create.error ?? versions.error ?? saved.error;
   const snapshot =
-    !awaitingPinnedSnapshot && !saved.error && saved.data?.id === activeId ? saved.data : null;
+    activeId !== null &&
+    !saved.error &&
+    !saved.isPaused &&
+    !saved.isFetching &&
+    !saved.isPlaceholderData &&
+    saved.data?.id === activeId &&
+    saved.data.projectId === project.id
+      ? saved.data
+      : null;
 
   return (
     <>
@@ -202,15 +238,15 @@ export function PublicBaselinePanel({
               {readableError()}
             </div>
           )}
-          {versions.isPending && (
+          {canRead && (versions.isPending || versions.isFetching) && (
             <p className="text-sm text-muted-foreground">Henter gemte versioner …</p>
           )}
-          {!versions.isPending && !versions.error && versions.data?.length === 0 && (
+          {available?.length === 0 && (
             <p className="text-sm text-muted-foreground">
               Der er endnu intet gemt datagrundlag for denne sag.
             </p>
           )}
-          {!!versions.data?.length && (
+          {!!available?.length && !saved.error && (
             <label className="block text-sm space-y-1">
               <span className="block">Gemt version</span>
               <select
@@ -220,10 +256,10 @@ export function PublicBaselinePanel({
                 className="rounded border bg-background p-2 max-w-full"
               >
                 {pinnedSnapshotId &&
-                  !versions.data.some((version) => version.id === pinnedSnapshotId) && (
+                  !available.some((version) => version.id === pinnedSnapshotId) && (
                     <option value={pinnedSnapshotId}>Undersøgelsens fastlåste version</option>
                   )}
-                {versions.data.map((version) => (
+                {available.map((version) => (
                   <option key={version.id} value={version.id}>
                     Version {version.version} ·{" "}
                     {new Date(version.createdAt).toLocaleString("da-DK")}
@@ -245,6 +281,7 @@ export function PublicBaselinePanel({
                   grundlag for faglig gennemgang.
                 </p>
               </div>
+              <EnvironmentalLayers snapshot={snapshot} projectId={project.id} />
               {snapshot.manifest.sources.map((source) => (
                 <div key={source.id} className="rounded border p-3 space-y-2">
                   <div className="flex justify-between gap-3 text-sm">

@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "@/lib/auth";
+import { workspaceStart } from "@/lib/workspace-start";
 import { resolveLoginDestination, safeLoginNext } from "@/lib/login-flow";
 import { supabase } from "@/integrations/supabase/client";
 import { lovable } from "@/integrations/lovable";
@@ -53,7 +54,7 @@ function LoginPage() {
   // SSR controls remain disabled until React owns their value and event handlers.
   // Otherwise fast input/autofill can be erased by the initial hydration render.
   const hydrated = useSyncExternalStore(subscribeToHydration, clientHydrated, serverHydrated);
-  const { user, loading, refreshing, authError, refresh } = useAuth();
+  const { user, currentOrg, organizations, loading, refreshing, authError, refresh } = useAuth();
   const navigate = useNavigate();
   const { next } = Route.useSearch();
   const nextPath = safeLoginNext(next);
@@ -75,7 +76,11 @@ function LoginPage() {
   }, [destination, nextPath]);
 
   if (destination) {
-    return nextPath ? <p role="status">Åbner GoFreyra…</p> : <Navigate to="/select" />;
+    const start =
+      organizations?.length === 1 && workspaceStart(currentOrg) === "/opgaver"
+        ? "/opgaver"
+        : "/select";
+    return nextPath ? <p role="status">Åbner GoFreyra…</p> : <Navigate to={start} replace />;
   }
 
   function changeMode(nextMode: Mode) {
@@ -144,7 +149,7 @@ function LoginPage() {
       if (result.error) throw result.error;
       if (result.redirected) return;
       if (nextPath) window.location.href = nextPath;
-      else navigate({ to: "/select" });
+      else navigate({ to: "/" });
     } catch (err) {
       toast.error(translateError(err));
     } finally {

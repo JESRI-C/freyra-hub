@@ -9,6 +9,7 @@ const f = vi.hoisted(() => ({
   project: "22222222-2222-4222-8222-222222222222",
   action: "33333333-3333-4333-8333-333333333333",
   packs: vi.fn(),
+  putPack: vi.fn(),
   items: vi.fn(),
   enqueue: vi.fn(),
   prepare: vi.fn(),
@@ -43,6 +44,7 @@ vi.mock("@/lib/supabase/client", () => ({ supabase: null }));
 vi.mock("@/services/field-offline-store", () => ({
   openFieldOfflineStore: async () => ({
     packs: f.packs,
+    putPack: f.putPack,
     enqueue: f.enqueue,
     items: f.items,
     close: () => {},
@@ -958,4 +960,171 @@ describe("mobile field local save feedback", () => {
     await act(async () => camera.dispatchEvent(new Event("change", { bubbles: true })));
     expect(f.photo.mock.calls[0][5]).toBeUndefined();
   });
+});
+
+describe("offline account changes", () => {
+  const key = "freyra-field-device-v1";
+  const other = "99999999-9999-4999-8999-999999999999";
+  const show = () =>
+    act(async () =>
+      root!.render(
+        <FieldOfflineWorkspace requestedProject={f.project} requestedActionId={f.action} />,
+      ),
+    );
+  const change = async (value: string | null) =>
+    act(async () => {
+      if (value) localStorage.setItem(key, value);
+      else localStorage.removeItem(key);
+      window.dispatchEvent(new Event("storage"));
+    });
+  it("clears the previous saved project while the second account is still loading", async () => {
+    await show();
+    expect(host.textContent).toContain("Testsag");
+    let resolve!: (x: FieldWorkPack[]) => void;
+    f.packs.mockImplementationOnce(
+      () =>
+        new Promise((done) => {
+          resolve = done;
+        }),
+    );
+    await change(other);
+    expect(host.textContent).not.toContain("Testsag");
+    expect(host.textContent).not.toContain("Feltbesøg");
+    await act(async () =>
+      resolve([{ ...pack(), actorId: other, projectName: "Anden sag", jobs: [] }]),
+    );
+    expect(host.textContent).toContain("Anden sag");
+  });
+  it.each(["lock", "account", "back"])("ignores late preparation after %s", async (mode) => {
+    const service = await import("@/services/field-offline-service");
+    let resolve!: (value: string) => void;
+    vi.mocked(service.requireOfflineOnlineActor).mockImplementationOnce(
+      () =>
+        new Promise((done) => {
+          resolve = done;
+        }),
+    );
+    await show();
+    await act(async () =>
+      [...host.querySelectorAll("button")]
+        .find((b) => b.textContent?.includes("Opdater sagen"))!
+        .click(),
+    );
+    expect(service.requireOfflineOnlineActor).toHaveBeenCalledOnce();
+    f.packs.mockResolvedValue([]);
+    await change(mode === "lock" ? null : other);
+    if (mode === "back") await change(f.actor);
+    await act(async () => resolve(f.actor));
+    expect(localStorage.getItem(key)).toBe(
+      mode === "lock" ? null : mode === "back" ? f.actor : other,
+    );
+    expect(service.downloadFieldWorkPack).not.toHaveBeenCalled();
+  });
+});
+
+it.each(["normal", "locked", "foreign"])(
+  "checks the initial preparation boundary (%s)",
+  async (mode) => {
+    const service = await import("@/services/field-offline-service");
+    const access = await import("@/lib/field-offline");
+    localStorage.clear();
+    let resolve!: (value: string) => void;
+    vi.mocked(service.requireOfflineOnlineActor).mockImplementationOnce(
+      () =>
+        new Promise((done) => {
+          resolve = done;
+        }),
+    );
+    const download = vi.mocked(service.downloadFieldWorkPack);
+    download
+      .mockReset()
+      .mockResolvedValue({ ...pack(), actorId: mode === "foreign" ? f.project : f.actor });
+    await act(async () => root!.render(<FieldOfflineWorkspace requestedProject={f.project} />));
+    await act(async () =>
+      [...host.querySelectorAll("button")]
+        .find((b) => b.textContent?.includes("Klargør sagen"))!
+        .click(),
+    );
+    expect(service.requireOfflineOnlineActor).toHaveBeenCalledOnce();
+    if (mode === "locked") await act(async () => access.lockOfflineActor());
+    await act(async () => resolve(f.actor));
+    expect(access.readOfflineActor()).toBe(mode === "locked" ? null : f.actor);
+    expect(download).toHaveBeenCalledTimes(mode === "locked" ? 0 : 1);
+    expect(f.putPack).toHaveBeenCalledTimes(mode === "normal" ? 1 : 0);
+    if (mode === "normal") expect(host.textContent).toContain("Sagen og programfilerne er gemt");
+  },
+);
+
+it.each(["success", "failure", "moved"])(
+  "announces slow preparation and respects keyboard focus on %s",
+  async (mode) => {
+    const service = await import("@/services/field-offline-service");
+    let ready!: (s: string) => void;
+    vi.mocked(service.requireOfflineOnlineActor).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          ready = resolve;
+        }),
+    );
+    const download = vi.mocked(service.downloadFieldWorkPack).mockReset();
+    if (mode === "failure") download.mockRejectedValueOnce(new Error("retry"));
+    else download.mockResolvedValueOnce(pack());
+    await act(async () => root!.render(<FieldOfflineWorkspace requestedProject={f.project} />));
+    const button = host.querySelector<HTMLButtonElement>(
+      'section[aria-label="Klargør feltarbejde"] button',
+    )!;
+    button.focus();
+    await act(async () => button.click());
+    expect(button.getAttribute("aria-busy")).toBe("true");
+    expect(button.getAttribute("aria-disabled")).toBe("true");
+    expect(button.disabled).toBe(false);
+    expect(
+      [...host.querySelectorAll('[role="status"]')].some((s) =>
+        s.textContent?.includes("Gemmer sag"),
+      ),
+    ).toBe(true);
+    await act(async () => button.click());
+    expect(service.requireOfflineOnlineActor).toHaveBeenCalledOnce();
+    const other = host.querySelector<HTMLAnchorElement>("a")!;
+    if (mode === "moved") other.focus();
+    await act(async () => ready(f.actor));
+    expect(document.activeElement).toBe(mode === "moved" ? other : button);
+    expect(button.getAttribute("aria-busy")).not.toBe("true");
+    expect(button.matches(':disabled,[aria-disabled="true"]')).toBe(false);
+    expect(download).toHaveBeenCalledOnce();
+    expect(host.textContent).toContain(
+      mode === "failure" ? "Klargøring kræver net" : "Sagen og programfilerne er gemt",
+    );
+  },
+);
+
+it("announces a pending local photo without implying a server receipt", async () => {
+  const source = requiredPack();
+  source.jobs[0].photoCaptureAllowed = true;
+  f.packs.mockResolvedValue([source]);
+  f.photo.mockResolvedValue({ id: "local" });
+  let finish!: () => void;
+  f.enqueue.mockImplementationOnce(
+    () =>
+      new Promise<void>((resolve) => {
+        finish = resolve;
+      }),
+  );
+  await act(async () =>
+    root!.render(
+      <FieldOfflineWorkspace requestedProject={f.project} requestedActionId={f.action} />,
+    ),
+  );
+  const camera = host.querySelector<HTMLInputElement>('input[capture="environment"]')!;
+  Object.defineProperty(camera, "files", {
+    value: [new File(["test"], "n2.png", { type: "image/png" })],
+  });
+  await act(async () => camera.dispatchEvent(new Event("change", { bubbles: true })));
+  const section = host.querySelector('section[aria-label="Feltfotos på telefonen"]')!;
+  expect(section.querySelector('[role="status"]')?.textContent).toContain("Gemmer på telefonen");
+  expect(section.textContent).not.toContain("1 af 1 originaler er gemt");
+  await act(async () => finish());
+  expect(section.textContent).toContain("1 af 1 originaler er gemt på telefonen.");
+  expect(section.textContent).toContain("Afvent serverens kvittering");
+  expect(f.enqueue).toHaveBeenCalledOnce();
 });

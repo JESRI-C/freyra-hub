@@ -26,8 +26,8 @@ export function FieldWorkOrderDirections({
   plan: WorkOrderPlan;
 }) {
   const stops = [
-    ...(plan.siteId ? [{ siteId: plan.siteId, name: "Hovedlokalitet" }] : []),
-    ...(plan.visitStops ?? []),
+    ...(plan.siteId ? [{ siteId: plan.siteId, name: "Hovedlokalitet", primary: true }] : []),
+    ...(plan.visitStops ?? []).map((stop) => ({ ...stop, primary: false })),
   ];
   const siteIds = stops.map(({ siteId }) => siteId);
   const sites = useQuery({
@@ -46,7 +46,13 @@ export function FieldWorkOrderDirections({
         .abortSignal(signal);
       if (error) throw new Error("Kunne ikke hente arbejdssteder.");
       const routes = new Map<string, { name: string; url: string }>();
+      const seen = new Set<string>();
       for (const location of siteRows.parse(data)) {
+        if (seen.has(location.id)) {
+          routes.delete(location.id);
+          continue;
+        }
+        seen.add(location.id);
         const parsed = point.safeParse(location.geometry_geojson);
         if (!parsed.success) continue;
         const [longitude, latitude] = parsed.data.coordinates;
@@ -72,13 +78,23 @@ export function FieldWorkOrderDirections({
           </button>
         </p>
       )}
-      {sites.data && (
+      {sites.isSuccess && (
         <ol className="list-decimal space-y-1 pl-5">
           {stops.map((stop) => {
             const route = sites.data.get(stop.siteId);
+            // The primary stop has a generic label. Additional stops carry the saved name.
+            const changed =
+              route &&
+              !stop.primary &&
+              route.name.trim().normalize() !== stop.name.trim().normalize();
             return (
-              <li key={stop.siteId}>
-                {route ? (
+              <li key={stop.siteId} className="break-words">
+                {changed ? (
+                  <span role="alert">
+                    Planen angiver {stop.name}. Stedet hedder nu {route.name}. Kontrollér stedet med
+                    planlæggeren før afgang.
+                  </span>
+                ) : route ? (
                   <a
                     href={route.url}
                     rel="noopener noreferrer"

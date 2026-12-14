@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React, { act } from "react";
 import { createRoot } from "react-dom/client";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("@tanstack/react-router", () => ({
   Link: ({
     to,
@@ -23,9 +23,13 @@ vi.mock("@tanstack/react-router", () => ({
 }));
 import { ProgramMap } from "../ProgramMap";
 let root: ReturnType<typeof createRoot>;
+beforeEach(() => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+});
 afterEach(async () => {
   await act(async () => root?.unmount());
   document.body.innerHTML = "";
+  vi.unstubAllGlobals();
 });
 async function render(projectId?: string) {
   const host = document.createElement("div");
@@ -42,6 +46,30 @@ async function choose(host: HTMLElement, label: string, value: string) {
   });
 }
 describe("program overview", () => {
+  it("finds the weekly schedule through the default search and keeps administration restricted", async () => {
+    const host = await render();
+    expect(host.querySelector('a[href="/app/development"]')).toBeNull();
+    const input = host.querySelector("input[type=search]")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+        input,
+        "UGEPLAN",
+      );
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(host.querySelectorAll("article")).toHaveLength(1);
+    expect(host.querySelector("details[open] article a")?.getAttribute("href")).toBe(
+      "/app/work-orders?view=planning",
+    );
+    await act(async () =>
+      [...host.querySelectorAll("button")]
+        .find((b) => b.textContent === "Nulstil søgning og filtre")!
+        .click(),
+    );
+    expect(host.querySelector('article a[href="/app/work-orders?view=customers"]')).not.toBeNull();
+    expect(host.querySelector('a[href="/app/development"]')).toBeNull();
+    expect(host.textContent).not.toContain("Dronebehandling og afledte produkter");
+  });
   it("shows planned work without active action controls and can recover from an empty selection", async () => {
     const host = await render("project-a");
     await choose(host, "Vis funktioner", "planned");
@@ -62,7 +90,29 @@ describe("program overview", () => {
     const link = [...host.querySelectorAll("a")].find(
       (a) => a.textContent === "Vælg projekt til Aflevering",
     )!;
-    expect(link.getAttribute("href")).toBe("/app/projects");
+    expect(link.getAttribute("href")).toBe("/app/projects?tool=work%3Asubmission");
+  });
+  it("explains the watercourse panel and separates the review and geodata links for the current case", async () => {
+    const host = await render("project-a");
+    const articles = [...host.querySelectorAll("article")];
+    for (const title of [
+      "Vandløbets centerlinje og delstrækninger",
+      "Stedbundne vandløbsobservationer",
+    ]) {
+      const card = articles.find((item) => item.querySelector("h2")?.textContent === title)!;
+      expect(card.textContent).toContain("Faglig gennemgang");
+      expect(card.textContent).toContain("Åbn “Vandløbsstrækninger og fotoobservationer”");
+      expect(
+        [...card.querySelectorAll("a")].map((link) => [
+          link.textContent,
+          link.getAttribute("href"),
+        ]),
+      ).toEqual([
+        [`Åbn ${title}`, "/app/projects/project-a?step=gennemgang"],
+        ["Åbn projektets geodatakort", "/app/projects/map/project-a"],
+      ]);
+    }
+    expect(host.querySelectorAll('article a[href="/app/projects/map/project-a"]')).toHaveLength(3);
   });
   it("shows all ten Skyhost areas and links the implemented time registration", async () => {
     const host = await render("project-a");
@@ -85,13 +135,19 @@ describe("program overview", () => {
     expect(
       booking.querySelector('a[href="/app/projects/project-a?tab=handlinger&taskList=bookings"]'),
     ).not.toBeNull();
-    for (const title of ["Materialer", "Ruter"]) {
-      const item = [...list.querySelectorAll("li")].find(
-        (li) => li.querySelector("h2")?.textContent === title,
-      )!;
-      expect(item.textContent).toContain("Planlagt");
-      expect(item.querySelector("a")).toBeNull();
-    }
+    const materials = [...list.querySelectorAll("li")].find(
+      (li) => li.querySelector("h2")?.textContent === "Materialer",
+    )!;
+    expect(materials.textContent).toContain("Delvist samlet");
+    expect(materials.querySelector('a[href="/opgaver"]')).not.toBeNull();
+    expect(
+      materials.querySelector('a[href="/app/projects/project-a?tab=handlinger&work=execution"]'),
+    ).not.toBeNull();
+    const routes = [...list.querySelectorAll("li")].find(
+      (li) => li.querySelector("h2")?.textContent === "Ruter",
+    )!;
+    expect(routes.textContent).toContain("Planlagt");
+    expect(routes.querySelector("a")).toBeNull();
     expect(
       list.querySelector('a[href="/app/projects/project-a?tab=handlinger&work=evidence"]'),
     ).not.toBeNull();

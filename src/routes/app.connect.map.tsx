@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { MapPin, CheckCircle2, AlertCircle, X } from "lucide-react";
 import { PageHeader, Card, CardHeader, Pill } from "@/components/ui-bits";
@@ -17,6 +17,8 @@ import { useMapEditor } from "@/hooks/useMapEditor";
 import { useNdvi } from "@/hooks/useNdvi";
 import { useFullAnalysis } from "@/hooks/useFullAnalysis";
 import { useAuth } from "@/lib/auth";
+import { useConnectContext } from "@/lib/connect-context";
+import type { Project } from "@/lib/supabase/types";
 import { getProjects } from "@/services/projects-service";
 import { getProjectGeoJSON } from "@/services/geospatial-service";
 import {
@@ -36,54 +38,120 @@ export const Route = createFileRoute("/app/connect/map")({
   component: Page,
 });
 
-const SKALLEBAEK_SLUG = "skallebaek-biodiversity-pilot";
 const NO_DRONE_UPLOAD_POINTS: DroneUploadMapPoint[] = [];
 
 function Page() {
-  const { user, currentOrg, loading, refreshing } = useAuth();
+  const { user, orgId, currentOrg, loading, refreshing, authError } = useAuth();
+  const { projectId, setProject } = useConnectContext();
+  const ready =
+    !!user?.id && !!orgId && currentOrg?.id === orgId && !loading && !refreshing && !authError;
   const projectsQuery = useQuery({
-    queryKey: ["projects", user?.id, currentOrg?.id],
-    queryFn: () => getProjects(currentOrg!.id),
-    enabled: !!user?.id && !!currentOrg?.id && !loading && !refreshing,
-    staleTime: 5 * 60 * 1000,
+    queryKey: ["projects", user?.id, orgId],
+    queryFn: () => getProjects(orgId!),
+    enabled: ready,
+    retry: false,
   });
 
-  const projects = useMemo(
-    () =>
-      !loading && !refreshing && !projectsQuery.isError && currentOrg
-        ? (projectsQuery.data ?? []).filter((project) =>
+  const projects =
+    ready && projectsQuery.isSuccess
+      ? projectsQuery.data.filter(
+          (project) =>
+            project.organization_id === orgId &&
             currentOrg.projects.some((allowed) => allowed.id === project.id),
-          )
-        : [],
-    [projectsQuery.data, projectsQuery.isError, currentOrg, loading, refreshing],
+        )
+      : [];
+  const project = projects.find((item) => item.id === projectId);
+  const picker = (disabled = false) => (
+    <label className="block">
+      <span className="mb-1.5 block text-xs text-muted-foreground">Projekt</span>
+      <select
+        value={project?.id ?? ""}
+        onChange={(event) => {
+          const id = event.target.value;
+          if (projects.some((item) => item.id === id)) setProject(id);
+        }}
+        className="min-h-11 w-full rounded-lg border bg-background px-2.5 py-2 text-base sm:text-sm"
+        disabled={!projects.length || disabled}
+      >
+        <option value="" disabled>
+          Vælg projekt
+        </option>
+        {projects.map((item) => (
+          <option key={item.id} value={item.id}>
+            {item.name}
+          </option>
+        ))}
+      </select>
+    </label>
   );
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  useEffect(() => {
-    setSelectedId(null);
-  }, [user?.id, currentOrg?.id]);
+
+  return (
+    <main className="p-4 sm:p-6 w-full min-w-0 space-y-4">
+      <PageHeader
+        title="Kort & zoner"
+        description="Tegn projektgrænsen og zoner, vælg kortlag og se datadækningen."
+      />
+      {loading || refreshing ? (
+        <p role="status">Kontrollerer adgang til projekter…</p>
+      ) : !ready ? (
+        <p role="alert">Adgangen til organisationens projekter kunne ikke bekræftes.</p>
+      ) : projectsQuery.isError ? (
+        <div role="alert" className="space-y-2">
+          <p>Projekterne kunne ikke hentes.</p>
+          <button
+            type="button"
+            className="min-h-11 rounded-lg border px-3"
+            onClick={() => void projectsQuery.refetch()}
+          >
+            Prøv igen
+          </button>
+        </div>
+      ) : !projectsQuery.isSuccess ? (
+        <p role="status">Indlæser projekter…</p>
+      ) : !project ? (
+        <Card className="max-w-md space-y-3 p-4">
+          {picker()}
+          {projectId ? (
+            <p role="alert">Det valgte projekt er ikke tilgængeligt i organisationen.</p>
+          ) : !projects.length ? (
+            <p role="status">Der er ingen tilgængelige projekter i organisationen.</p>
+          ) : (
+            <p role="status">Vælg et projekt for at se kort og zoner.</p>
+          )}
+        </Card>
+      ) : (
+        <ProjectMapEditor
+          key={JSON.stringify([user.id, orgId, project.id])}
+          actorId={user.id}
+          project={project}
+          picker={picker}
+        />
+      )}
+    </main>
+  );
+}
+
+function ProjectMapEditor({
+  actorId,
+  project,
+  picker,
+}: {
+  actorId: string;
+  project: Project;
+  picker: (disabled: boolean) => React.ReactNode;
+}) {
   const [isExportingGeoJSON, setIsExportingGeoJSON] = useState(false);
   const [isExportingCsv, setIsExportingCsv] = useState(false);
   const [geoJSONExportError, setGeoJSONExportError] = useState<string | null>(null);
   const [boundaryEditActive, setBoundaryEditActive] = useState(false);
   const [showDroneUploads, setShowDroneUploads] = useState(true);
 
-  const project = useMemo(() => {
-    if (!projects.length) return null;
-    if (selectedId) return projects.find((p) => p.id === selectedId) ?? null;
-    return (
-      projects.find((p) => p.slug === SKALLEBAEK_SLUG) ??
-      projects.find((p) => p.geometry_centroid_lat && p.geometry_centroid_lng) ??
-      projects[0]
-    );
-  }, [projects, selectedId]);
-
   const droneUploadMapQuery = useQuery({
-    queryKey: ["drone-upload-map-overview", project?.id],
-    queryFn: () => getDroneUploadMapOverview(project!.id),
-    enabled: Boolean(project?.id),
+    queryKey: ["drone-upload-map-overview", project.id, project.organization_id, actorId],
+    queryFn: () => getDroneUploadMapOverview(project.id),
     staleTime: 30_000,
   });
-  const droneUploadOverview = droneUploadMapQuery.data;
+  const droneUploadOverview = droneUploadMapQuery.isError ? undefined : droneUploadMapQuery.data;
   const droneUploadPoints = droneUploadOverview?.points ?? NO_DRONE_UPLOAD_POINTS;
 
   const { ndvi } = useNdvi(
@@ -163,12 +231,7 @@ function Page() {
   };
 
   return (
-    <main className="p-4 sm:p-6 w-full min-w-0 space-y-4">
-      <PageHeader
-        title="Kort & zoner"
-        description="Geospatialt arbejdsrum — tegn projektgrænse og zoner, slå lag til/fra og se datadækning."
-      />
-
+    <>
       {/* Fejl- og succes-bannere */}
       {map.lastError && (
         <div className="flex items-center gap-2 rounded-xl border border-destructive/30 bg-destructive/10 px-4 py-2.5 text-sm text-destructive">
@@ -199,20 +262,7 @@ function Page() {
         {/* ── Left panel ───────────────────────────────────────────── */}
         <div className="space-y-4 min-w-0">
           <Card className="p-4">
-            <div className="text-xs text-muted-foreground mb-1.5">Projekt</div>
-            <select
-              value={project?.id ?? ""}
-              onChange={(e) => setSelectedId(e.target.value)}
-              className="w-full rounded-lg border bg-background px-2.5 py-2 text-sm"
-              disabled={!projects.length || boundaryEditActive}
-            >
-              {!projects.length && <option value="">Indlæser…</option>}
-              {projects.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </select>
+            {picker(boundaryEditActive)}
             {project && (
               <div className="text-[11px] text-muted-foreground mt-2 space-y-0.5">
                 <div className="inline-flex items-center gap-1">
@@ -322,9 +372,7 @@ function Page() {
               />
             ) : (
               <div className="h-[540px] grid place-items-center text-sm text-muted-foreground px-6 text-center">
-                {projectsQuery.isLoading
-                  ? "Indlæser projekter…"
-                  : "Vælg et projekt med koordinater for at se kortet."}
+                Vælg et projekt med koordinater for at se kortet.
               </div>
             )}
           </div>
@@ -512,7 +560,7 @@ function Page() {
         onSave={(id, name, type) => map.updateZone(id, { name, area_type: type })}
         onDelete={(id) => map.deleteZone(id)}
       />
-    </main>
+    </>
   );
 }
 
