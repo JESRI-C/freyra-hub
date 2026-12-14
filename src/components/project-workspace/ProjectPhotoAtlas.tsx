@@ -1,14 +1,16 @@
 import {
+  atlasPhotoBasis,
   atlasSelection,
   hasCameraPosition,
   type AtlasViewState,
   type AtlasImageView,
 } from "@/lib/atlas-navigation";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Dialog, DialogContent, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { FieldPhotoPositionsPanel } from "./FieldPhotoPositionsPanel";
+import { AtlasPhotoSource } from "./AtlasPhotoSource";
 import { MapEditorMap } from "@/components/maps/MapEditorMap";
 import type { DroneUploadMapPoint } from "@/services/monitoring/drone-upload-map-service";
 import type { ProjectScope } from "@/services/project-workspace-service";
@@ -97,6 +99,7 @@ function ScopedPhotoAtlas({
   const [positionsOpen, setPositionsOpen] = useState(false);
   const [requested, setSelected] = useState(initialView?.source ?? "");
   const [lastId, setLastId] = useState(initialView?.lastId ?? null);
+  const [photoBasis, setPhotoBasis] = useState(initialView?.photoBasis ?? null);
   const [focusId, setFocusId] = useState<string | null>(null);
   const [missingLimit, setMissingLimit] = useState(initialView?.missingLimit ?? 24);
   const [missingOpen, setMissingOpen] = useState(initialView?.missingOpen ?? false);
@@ -122,10 +125,21 @@ function ScopedPhotoAtlas({
   const [limit, setLimit] = useState(initialView?.limit ?? 24);
   const [report, setReport] = useState<ReportRevision | null>(null);
   const key = ["photo-atlas-sources", scope.organizationId, scope.projectId, actorId];
-  const sources = useQuery({ queryKey: key, queryFn: () => listPhotoAtlasSources(scope) });
+  const sources = useQuery({
+    queryKey: key,
+    queryFn: async () => {
+      const rows = await listPhotoAtlasSources(scope);
+      return rows.filter((row) => row.project_id === scope.projectId);
+    },
+    retry: false,
+    gcTime: 0,
+  });
   // Wait for the scoped source list before querying a remembered atlas.
-  const selected = sources.data?.some((source) => source.id === requested) ? requested : "";
+  const selected =
+    sources.isSuccess && sources.data.some((source) => source.id === requested) ? requested : "";
   const resetSelection = useCallback(() => {
+    setActiveId(null);
+    setPhotoBasis(null);
     setLastId(null);
     setFocusId(null);
     setImageView(null);
@@ -146,9 +160,9 @@ function ScopedPhotoAtlas({
     if (!sources.isSuccess || sources.isFetching || selected) return;
     if (requested) {
       resetFilters();
-      setActiveId(null);
       setReport(null);
-      setMessage("Det tidligere fotoatlas er ikke længere i listen. Udvalget er nulstillet.");
+      setMessage("Det tidligere fotoatlas er ikke længere tilgængeligt. Vælg et andet atlas.");
+      return;
     }
     setSelected(sources.data[0]?.id ?? "");
   }, [sources.isSuccess, sources.isFetching, sources.data, requested, selected, resetFilters]);
@@ -164,6 +178,7 @@ function ScopedPhotoAtlas({
         date,
         section,
         lastId,
+        photoBasis,
         limit,
         missingLimit,
         missingOpen,
@@ -184,6 +199,7 @@ function ScopedPhotoAtlas({
     date,
     section,
     lastId,
+    photoBasis,
     limit,
     missingLimit,
     missingOpen,
@@ -192,12 +208,26 @@ function ScopedPhotoAtlas({
     mapOpen,
     onRemember,
   ]);
+  const atlasKey = useMemo(
+    () => ["photo-atlas", scope.organizationId, scope.projectId, selected, actorId],
+    [scope.organizationId, scope.projectId, selected, actorId],
+  );
   const atlas = useQuery({
-    queryKey: ["photo-atlas", scope.organizationId, scope.projectId, selected, actorId],
-    queryFn: () => loadPhotoAtlas(scope, selected),
-    enabled: !!selected,
+    queryKey: atlasKey,
+    queryFn: async ({ signal }) => {
+      const data = await loadPhotoAtlas(scope, selected);
+      signal.throwIfAborted();
+      if (data.evidenceId !== selected) throw new Error("Fotoatlassets kilde er skiftet.");
+      return data;
+    },
+    enabled: !!selected && mediaAvailable && !sources.isFetching,
+    retry: false,
+    gcTime: 0,
     staleTime: 60000,
   });
+  useEffect(() => {
+    if (!mediaAvailable) void cache.cancelQueries({ queryKey: atlasKey, exact: true });
+  }, [mediaAvailable, cache, atlasKey]);
   const reviewKey = [
     "photo-atlas-reviews",
     scope.organizationId,
@@ -214,7 +244,45 @@ function ScopedPhotoAtlas({
     () => latestPhotoAtlasReviews(records.data ?? [], selected),
     [records.data, selected],
   );
-  const photos = useMemo(() => atlas.data?.photos ?? [], [atlas.data]);
+  const photos = useMemo(
+    () => (atlas.isSuccess && selected ? atlas.data.photos : []),
+    [atlas.isSuccess, atlas.data, selected],
+  );
+  const identify = useCallback(
+    (id: string) => {
+      const photo = photos.find((p) => p.id === id);
+      const review = reviews.get(id)?.review;
+      return photo && atlas.data
+        ? atlasPhotoBasis(
+            photo,
+            atlas.data.checksum,
+            media,
+            scope.projectId,
+            review?.reach,
+            review?.subjectPosition,
+          )
+        : null;
+    },
+    [photos, atlas.data, media, scope.projectId, reviews],
+  );
+  const changed = Boolean(
+    lastId &&
+    mediaAvailable &&
+    atlas.isSuccess &&
+    records.isSuccess &&
+    !records.isFetching &&
+    !atlas.isFetching &&
+    identify(lastId) !== photoBasis,
+  );
+  const sourceChanged = useCallback(() => {
+    resetSelection();
+    setReport(null);
+    setMessage("Billedets sted, version eller adgang er ændret. Vælg fotoet igen.");
+  }, [resetSelection]);
+  useEffect(() => {
+    if (changed || (lastId && (sources.isError || atlas.isError))) sourceChanged();
+  }, [changed, lastId, sources.isError, atlas.isError, sourceChanged]);
+  const showPhotos = mediaAvailable && !sources.isFetching && !atlas.isFetching && !changed;
   const filtered = useMemo(
     () =>
       filterAtlasPhotos(
@@ -234,17 +302,24 @@ function ScopedPhotoAtlas({
     [photos, reviews, search, watercourse, date, section],
   );
   const cursor = useMemo(() => atlasSelection(filtered, lastId), [filtered, lastId]);
-  const selectPhoto = useCallback((id: string) => {
-    setLastId(id);
-    setActiveId(id);
-  }, []);
-  const openMapPhoto = useCallback(
+  const selectPhoto = useCallback(
     (id: string) => {
-      origin.current = "map";
-      selectPhoto(id);
+      if (!showPhotos) return;
+      setPhotoBasis(identify(id));
+      setLastId(id);
+      setActiveId(id);
     },
-    [selectPhoto],
+    [showPhotos, identify],
   );
+  // Leaflet binds this handler to the markers. Keep them mounted while the parent remembers a pan.
+  const mapSelection = useRef(selectPhoto);
+  useLayoutEffect(() => {
+    mapSelection.current = selectPhoto;
+  }, [selectPhoto]);
+  const openMapPhoto = useCallback((id: string) => {
+    origin.current = "map";
+    mapSelection.current(id);
+  }, []);
   function openPhoto(id: string, from: "list" | "missing" = "list") {
     origin.current = from;
     selectPhoto(id);
@@ -288,7 +363,7 @@ function ScopedPhotoAtlas({
       })),
     [filtered, scope.projectId],
   );
-  const active = photos.find((p) => p.id === activeId);
+  const active = changed ? undefined : photos.find((p) => p.id === activeId);
   const activeReview = active ? reviews.get(active.id) : undefined;
   async function run(label: string, action: () => Promise<void>) {
     if (!mediaAvailable) {
@@ -510,6 +585,11 @@ function ScopedPhotoAtlas({
                 resetFilters();
               }}
             >
+              {!selected && (
+                <option value="" disabled>
+                  Vælg fotoatlas
+                </option>
+              )}
               {sources.data.map((s) => (
                 <option key={s.id} value={s.id}>
                   {s.title} · {new Date(s.created_at).toLocaleDateString("da-DK")}
@@ -517,7 +597,7 @@ function ScopedPhotoAtlas({
               ))}
             </select>
           </label>
-          {atlas.isError ? (
+          {!selected ? null : atlas.isError ? (
             <button type="button" className={button} onClick={() => void atlas.refetch()}>
               Hent fotoatlas igen
             </button>
@@ -708,7 +788,7 @@ function ScopedPhotoAtlas({
                     type="button"
                     className={button}
                     disabled={
-                      !mediaAvailable ||
+                      !showPhotos ||
                       !!busy ||
                       !filtered.length ||
                       records.isPending ||
@@ -730,7 +810,7 @@ function ScopedPhotoAtlas({
                     type="button"
                     className={button}
                     disabled={
-                      !mediaAvailable ||
+                      !showPhotos ||
                       !!busy ||
                       !filtered.length ||
                       records.isPending ||
@@ -770,7 +850,7 @@ function ScopedPhotoAtlas({
                         type="button"
                         className={button}
                         disabled={
-                          !mediaAvailable ||
+                          !showPhotos ||
                           !!busy ||
                           !filtered.length ||
                           records.isPending ||
@@ -791,7 +871,7 @@ function ScopedPhotoAtlas({
                         type="button"
                         className={button}
                         disabled={
-                          !mediaAvailable ||
+                          !showPhotos ||
                           !!busy ||
                           !filtered.length ||
                           records.isPending ||
@@ -841,7 +921,9 @@ function ScopedPhotoAtlas({
                           aria-current={p.id === lastId ? "true" : undefined}
                           onClick={() => openPhoto(p.id)}
                         >
-                          {p.image ? (
+                          {!showPhotos ? (
+                            <span className="block p-3 text-sm">Afventer kontrol af billedet</span>
+                          ) : p.image ? (
                             <img
                               src={p.image}
                               alt={p.observation || p.filename}
@@ -886,13 +968,17 @@ function ScopedPhotoAtlas({
       )}
       {active && (
         <AtlasPhotoDialog
-          key={selected + active.id + (activeReview?.entry.version ?? 0)}
+          key={JSON.stringify([selected, active.id, activeReview?.entry.version ?? 0])}
+          actorId={actorId}
+          projectName={projectName}
+          scope={scope}
+          onSourceChanged={sourceChanged}
           photo={active}
           photos={photos}
           cursor={cursor}
           initial={activeReview?.review ?? initialAtlasReview(active)}
           media={media}
-          mediaAvailable={mediaAvailable}
+          mediaAvailable={showPhotos}
           canEdit={canEdit && !records.isPending && !records.error}
           version={activeReview?.entry.version ?? 0}
           savedAt={activeReview?.entry.created_at}
@@ -936,6 +1022,10 @@ const reviewFields: { key: keyof AtlasReview; label: string; type?: "date" }[] =
   { key: "samePlaceEvidence", label: "Samme sted – pejlemærker og sammenlignelighed" },
 ];
 function AtlasPhotoDialog({
+  actorId,
+  scope,
+  projectName,
+  onSourceChanged,
   photo,
   photos,
   cursor,
@@ -950,6 +1040,10 @@ function AtlasPhotoDialog({
   onSave,
   onNavigate,
 }: {
+  actorId?: string;
+  scope: ProjectScope;
+  projectName: string;
+  onSourceChanged: () => void;
   photo: AtlasPhoto;
   photos: AtlasPhoto[];
   cursor: ReturnType<typeof atlasSelection>;
@@ -1056,7 +1150,9 @@ function AtlasPhotoDialog({
         <div className="grid items-start gap-5 xl:grid-cols-[minmax(0,1fr)_420px]">
           <div className="min-w-0 space-y-3">
             <div ref={imageScroll} className="max-h-[65vh] overflow-auto rounded-lg bg-black/90">
-              {photo.image ? (
+              {!mediaAvailable ? (
+                <p className="p-6 text-white">Afventer kontrol af billedet</p>
+              ) : photo.image ? (
                 <img
                   src={photo.image}
                   onLoad={() => {
@@ -1086,6 +1182,16 @@ function AtlasPhotoDialog({
               Originalens registrerede SHA-256: {photo.sha256 || "Mangler"}. Denne import har ikke
               hentet/verificeret originalfilen; illustrationen erstatter den ikke.
             </p>
+            {mediaAvailable && (
+              <AtlasPhotoSource
+                actorId={actorId}
+                scope={scope}
+                projectName={projectName}
+                photo={photo}
+                media={media}
+                onChanged={onSourceChanged}
+              />
+            )}
             {source && mediaAvailable && (
               <a
                 href={source}
@@ -1129,7 +1235,7 @@ function AtlasPhotoDialog({
                   {photo.id}: {photoDateLabel(photo)} · {comparisonPhoto.id}:{" "}
                   {photoDateLabel(comparisonPhoto)}
                 </p>
-                {comparisonPhoto.image && (
+                {mediaAvailable && comparisonPhoto.image && (
                   <img
                     src={comparisonPhoto.image}
                     alt={comparisonPhoto.observation || comparisonPhoto.filename}

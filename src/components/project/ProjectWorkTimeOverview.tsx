@@ -91,8 +91,8 @@ export function ProjectWorkTimeOverview({
         )}
       </div>
       <p className="text-sm text-muted-foreground">
-        Se estimater og registreret tid. Åbn en opgave med timer, der afventer, for at gennemgå dem.
-        Godkendte timer kan bruges i faktureringsgrundlaget.
+        Her tæller godkendt og afventende tid efter pause. Afviste timer er udeladt. Åbn en opgave
+        for at gennemgå timer eller hente jobforbrug uden faktura.
       </p>
       <ProjectApprovedTimeExport scope={scope} actorId={actorId} active={active && !locked} />
       <ProjectMaterialBillingExport scope={scope} actorId={actorId} active={active && !locked} />
@@ -143,11 +143,11 @@ export function ProjectWorkTimeOverview({
           </label>
           <dl className="grid gap-3 rounded-xl bg-muted/40 p-3 text-sm sm:grid-cols-2">
             <div>
-              <dt>Registreret i udvalget</dt>
+              <dt>Medregnet tid i udvalget</dt>
               <dd className="font-semibold">
                 {recorded.length
                   ? formatWorkOrderHours(recorded.reduce((sum, row) => sum + row.minutes, 0) / 60)
-                  : "Ingen registreringer"}
+                  : "0 min."}
               </dd>
             </div>
             <div>
@@ -162,7 +162,7 @@ export function ProjectWorkTimeOverview({
             </div>
           </dl>
           <p role="status" className="text-sm">
-            {visible.length} opgaver · {visible.length - recorded.length} uden registrering ·{" "}
+            {visible.length} opgaver · {visible.length - recorded.length} uden medregnet tid ·{" "}
             {visible.length - estimated.length} uden estimat · {pending} afventer godkendelse
           </p>
           {!visible.length && <p className="text-sm">Ingen opgaver matcher dit udvalg.</p>}
@@ -177,7 +177,7 @@ export function ProjectWorkTimeOverview({
                 >
                   <span className="block font-medium">{row.title}</span>
                   <span className="block text-muted-foreground">
-                    {row.entries ? `${row.minutes} min. registreret` : "Ingen registrering"}
+                    {row.minutes} min. medregnet
                     {" · "}
                     {row.estimated_hours == null
                       ? "Intet estimat"
@@ -187,7 +187,7 @@ export function ProjectWorkTimeOverview({
                     <span className="mt-1 block font-medium">
                       {row.pending_entries
                         ? `${row.pending_entries} afventer · Gennemgå timer`
-                        : "Alle registreringer godkendt"}
+                        : "Medregnet tid er godkendt"}
                     </span>
                   )}
                 </button>

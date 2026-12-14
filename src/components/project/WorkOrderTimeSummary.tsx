@@ -73,10 +73,8 @@ export function WorkOrderTimeSummary({
             </dd>
           </div>
           <div>
-            <dt>Registreret tid</dt>
-            <dd className="font-medium">
-              {data.entries ? `${data.minutes} min.` : "Ingen registreringer"}
-            </dd>
+            <dt>Medregnet tid</dt>
+            <dd className="font-medium">{data.minutes} min.</dd>
           </div>
           {remaining !== null && (
             <div>

@@ -399,9 +399,13 @@ describe("Dashboard for projektlederen", () => {
     });
     expect(host.querySelector("li a")?.textContent).toBe("Job 2");
     expect(readDashboardProject(id(1), id(2))).toBe(id(3));
+    const mapSearch = () =>
+      JSON.parse(host.querySelector("#dashboard-map")!.getAttribute("data-search")!);
+    expect(mapSearch()).toEqual({ view: "map", project: id(3) });
     expect(readDashboardProject(id(1), id(9))).toBeNull();
     await click("Nulstil");
     expect(readDashboardProject(id(1), id(2))).toBeNull();
+    expect(mapSearch()).toEqual({ view: "map" });
     expect(load.mock.calls.at(-1)![0].data).toMatchObject({
       order: "priority",
       filters: { projectId: null, assigneeId: null },

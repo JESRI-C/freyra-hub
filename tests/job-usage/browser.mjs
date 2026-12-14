@@ -254,7 +254,9 @@ export async function runBrowser({
               contentType: "text/html",
               body: '<!doctype html><html lang="da"><meta name="viewport" content="width=device-width,initial-scale=1"><div id="root"></div></html>',
             })
-          : route.abort(),
+          : route.request().url() === "http://127.0.0.1/assets/inter.woff2"
+            ? route.fulfill({ path: resolve("src/assets/inter.woff2"), contentType: "font/woff2" })
+            : route.abort(),
       );
       const btn = (name) => page.getByRole("button", { name, exact: true });
       const label = (name) => page.getByLabel(name, { exact: true });
@@ -290,6 +292,7 @@ export async function runBrowser({
         page.setDefaultTimeout(7500);
         const search = page.getByRole("searchbox", { name: /Søg kunder/ });
         await search.fill("nord-2026");
+        await page.evaluate(() => document.fonts.ready.then(() => true));
         assert.ok((await search.boundingBox()).width >= 280, "Søgefeltet er for smalt");
         assert.ok(await search.evaluate((el) => el.scrollWidth <= el.clientWidth));
         const open = page.getByRole("link", { name: /Åbn jobs.*NORD-2026/ });

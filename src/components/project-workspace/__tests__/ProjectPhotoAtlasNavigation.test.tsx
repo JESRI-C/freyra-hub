@@ -37,8 +37,13 @@ vi.mock("@tanstack/react-router", () => ({
 }));
 vi.mock("../FieldPhotoPositionsPanel", () => ({ FieldPhotoPositionsPanel: () => null }));
 vi.mock("@/services/photo-atlas-service", () => ({
-  listPhotoAtlasSources: async () =>
-    ["atlas-1", "atlas-2"].map((id) => ({ id, title: id, created_at: "2026-11-01T12:00:00Z" })),
+  listPhotoAtlasSources: async ({ projectId }: { projectId: string }) =>
+    ["atlas-1", "atlas-2"].map((id) => ({
+      id,
+      project_id: projectId,
+      title: id,
+      created_at: "2026-11-01T12:00:00Z",
+    })),
   loadPhotoAtlas: async (_scope: unknown, id: string) => ({
     ...parsePhotoAtlas(
       JSON.stringify({

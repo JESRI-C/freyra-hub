@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { useBlocker } from "@tanstack/react-router";
@@ -13,6 +13,7 @@ import { submissionGapLabels, type SubmissionVersion } from "@/lib/work-order-su
 import { RequiredJobCards } from "./RequiredJobCards";
 import { workOrderProfileLabels } from "@/lib/work-order-plan";
 import { WorkOrderRequestError } from "@/lib/work-order-access";
+import { useAuth } from "@/lib/auth";
 import type { ProjectScope } from "@/services/project-workspace-service";
 import { WorkOrderExecutionReference } from "./WorkOrderExecutionReference";
 import { PhotoInspectionHint } from "./PhotoInspectionHint";
@@ -22,6 +23,56 @@ import { WORK_ORDER_PARTS, type WorkOrderView } from "@/lib/work-order-navigatio
 import type { WorkOrderStatus } from "@/lib/work-order-lifecycle";
 
 const button = "min-h-11 rounded-xl border px-4 py-2 text-sm disabled:opacity-50";
+const captureTime = new Intl.DateTimeFormat("da-DK", {
+  dateStyle: "medium",
+  timeStyle: "short",
+  timeZone: "Europe/Copenhagen",
+});
+type SubmissionPhoto = SubmissionVersion["snapshot"]["evidence"][number];
+
+function PhotoSource({
+  photo,
+  label,
+  project,
+  version,
+  onChoose,
+}: {
+  photo: SubmissionPhoto;
+  label: string;
+  project: string;
+  version: number;
+  onChoose: () => void;
+}) {
+  const { capturedAt } = photo.original_snapshot;
+  return (
+    <details className="rounded-xl border bg-muted/30 px-3">
+      <summary
+        className="min-h-11 cursor-pointer py-3 font-medium text-primary"
+        aria-label={"Vis kilde til " + label}
+        onClick={onChoose}
+      >
+        Vis kilde
+      </summary>
+      <div className="space-y-1 pb-3">
+        <p className="font-medium">{project}</p>
+        <p>
+          {capturedAt && Number.isFinite(Date.parse(capturedAt)) ? (
+            <time dateTime={capturedAt}>
+              Optaget {captureTime.format(new Date(capturedAt))} dansk tid
+            </time>
+          ) : (
+            "Ukendt optagetid"
+          )}
+        </p>
+        <p>
+          Bilag v{photo.version} · Registrering v{photo.observation_snapshot.version}
+        </p>
+        <p>Afleveringsversion {version}</p>
+      </div>
+    </details>
+  );
+}
+
 const gapDestination: Record<keyof typeof submissionGapLabels, WorkOrderView> = {
   plan_incomplete: "plan",
   assignment_invalid: "plan",
@@ -64,6 +115,12 @@ export function WorkOrderSubmissionPanel({
   onFollowUp?: (source: WorkOrderFollowUpSource) => void;
 }) {
   const cache = useQueryClient();
+  const { user, currentOrg, currentProject, authError, loading, refreshing } = useAuth();
+  // Mine opgaver can include a different project from the one selected in the app.
+  const projectName =
+    currentOrg?.id === scope.organizationId && currentProject?.id === scope.projectId
+      ? currentProject.name?.trim()
+      : null;
   const contextFn = useServerFn(getProjectWorkOrderSubmissionContext);
   const approvalFn = useServerFn(hasProjectWorkOrderSubmissionApproval);
   const historyFn = useServerFn(listProjectWorkOrderSubmissions);
@@ -82,10 +139,7 @@ export function WorkOrderSubmissionPanel({
       return next;
     });
   }, []);
-  function photoKey(
-    packet: SubmissionVersion,
-    evidence: SubmissionVersion["snapshot"]["evidence"][number],
-  ) {
+  function photoKey(packet: SubmissionVersion, evidence: SubmissionPhoto) {
     return JSON.stringify([
       actorId,
       scope.organizationId,
@@ -94,6 +148,10 @@ export function WorkOrderSubmissionPanel({
       packet.id,
       packet.version,
       evidence.id,
+      evidence.version,
+      evidence.observation_version_id,
+      evidence.observation_snapshot.version,
+      evidence.original_snapshot.uploadId,
       evidence.original_snapshot.sha256,
     ]);
   }
@@ -110,6 +168,7 @@ export function WorkOrderSubmissionPanel({
   );
   const inFlight = useRef(false),
     alive = useRef(true);
+  const originalRequest = useRef<symbol | null>(null);
   const attempt = useRef<{ signature: string; requestId: string } | undefined>(undefined);
   useEffect(() => {
     alive.current = true;
@@ -142,6 +201,9 @@ export function WorkOrderSubmissionPanel({
     wasActive.current = active;
   }, [active, refreshOnReturn, cache, key]);
   const authorized =
+    !loading &&
+    !authError &&
+    user?.id === actorId &&
     !context.isError &&
     c?.user_id === actorId &&
     c.action_id === actionId &&
@@ -152,8 +214,9 @@ export function WorkOrderSubmissionPanel({
   const canFollowUpFromSavedVersion =
     authorized && !!selectedVersion && canCreateReport && !readOnly && !!onFollowUp;
   const writable = authorized && !!c?.can_prepare && !readOnly && !selectedVersion;
+  const historyKey = [...key, "history", selectedVersion];
   const history = useInfiniteQuery({
-    queryKey: [...key, "history", selectedVersion],
+    queryKey: historyKey,
     initialPageParam: selectedVersion && selectedVersion < 2147483647 ? selectedVersion + 1 : null,
     queryFn: ({ pageParam }) =>
       historyFn({ data: { ...task, beforeVersion: pageParam, pageSize: selectedVersion ? 1 : 5 } }),
@@ -166,7 +229,52 @@ export function WorkOrderSubmissionPanel({
   });
   const visibleVersions = history.data?.pages
     .flatMap((page) => page.items)
-    .filter((row) => !selectedVersion || row.version === selectedVersion);
+    .filter(
+      (row) =>
+        (!selectedVersion || row.version === selectedVersion) &&
+        row.organization_id === scope.organizationId &&
+        row.project_id === scope.projectId &&
+        row.action_id === actionId &&
+        row.snapshot.evidence.every(
+          (ev) =>
+            ev.organization_id === scope.organizationId &&
+            ev.project_id === scope.projectId &&
+            ev.action_id === actionId &&
+            ev.state === "attached",
+        ),
+    );
+  const canOpenOriginal =
+    active &&
+    authorized &&
+    !refreshing &&
+    !reviewEditing &&
+    context.fetchStatus === "idle" &&
+    history.isSuccess &&
+    history.fetchStatus === "idle";
+  const cancelOriginal = useCallback(() => {
+    if (!originalRequest.current) return;
+    originalRequest.current = null;
+    inFlight.current = false;
+    setOpening(false);
+  }, []);
+  // Revoke the old request even if the user switches back before its response arrives.
+  useLayoutEffect(
+    () => cancelOriginal,
+    [
+      cancelOriginal,
+      canOpenOriginal,
+      key,
+      currentOrg?.id,
+      currentProject?.id,
+      c,
+      history.data,
+      readOnly,
+      requestedVersion,
+      selectedVersion,
+      inspectedId,
+      reviewPhase,
+    ],
+  );
   const savedVersion = selectedVersion && !history.isError ? visibleVersions?.[0] : undefined;
   function flaggedOriginals(packetId: string, version: number) {
     if (!authorized || history.isError) return [];
@@ -266,13 +374,29 @@ export function WorkOrderSubmissionPanel({
     }
   }
   async function openOriginal(id: string, expectedSha256: string) {
-    if (!authorized || reviewEditing || inFlight.current) return;
+    if (!canOpenOriginal || inFlight.current) return;
+    const contextKey = [...key, "context"];
+    const access = cache.getQueryState(contextKey);
+    const packets = cache.getQueryState(historyKey);
+    // A query can be invalidated before React commits the corresponding render.
+    const current = () =>
+      access?.data === c &&
+      packets?.data === history.data &&
+      [access, packets].every(
+        (state) =>
+          state?.status === "success" && state.fetchStatus === "idle" && !state.isInvalidated,
+      ) &&
+      cache.getQueryState(contextKey) === access &&
+      cache.getQueryState(historyKey) === packets;
+    if (!current()) return;
+    const request = Symbol();
+    originalRequest.current = request;
     inFlight.current = true;
     setOpening(true);
     setError("");
     try {
       const result = await originalFn({ data: { ...task, id, expectedActorId: actorId } });
-      if (!alive.current) return;
+      if (originalRequest.current !== request || !current()) return;
       if (!expectedSha256 || result.sha256 !== expectedSha256)
         throw new Error("Originalen svarer ikke til den gemte aflevering. Genindlæs og prøv igen.");
       const link = document.createElement("a");
@@ -282,11 +406,10 @@ export function WorkOrderSubmissionPanel({
       link.referrerPolicy = "no-referrer";
       link.click();
     } catch (failure) {
-      if (alive.current)
+      if (originalRequest.current === request && current())
         setError(failure instanceof Error ? failure.message : "Originalen kunne ikke åbnes.");
     } finally {
-      inFlight.current = false;
-      if (alive.current) setOpening(false);
+      if (originalRequest.current === request) cancelOriginal();
     }
   }
   async function prepareFollowUp(packet: ApprovedFollowUpBasis) {
@@ -548,7 +671,10 @@ export function WorkOrderSubmissionPanel({
                   dokumentationskoblinger
                 </p>
                 <details id={evidenceDetailsId + row.id}>
-                  <summary className="min-h-11 cursor-pointer py-3 text-sm font-medium">
+                  <summary
+                    className="min-h-11 cursor-pointer py-3 text-sm font-medium"
+                    onClick={cancelOriginal}
+                  >
                     Se det fastholdte grundlag
                   </summary>
                   <div className="space-y-3 text-sm">
@@ -601,11 +727,20 @@ export function WorkOrderSubmissionPanel({
                       revisionId={row.execution_revision_id}
                     />
                     {row.snapshot.evidence.map((ev, photoIndex) => (
-                      <div key={ev.id} className="space-y-2 border-t pt-3">
+                      <div key={photoKey(row, ev)} className="space-y-2 border-t pt-3">
                         <h5 className="font-medium">
                           Foto {photoIndex + 1} · {ev.observation_snapshot.template.title} ·
                           registrering version {ev.observation_snapshot.version}
                         </h5>
+                        <PhotoSource
+                          photo={ev}
+                          label={`foto ${photoIndex + 1} i afleveringsversion ${row.version}`}
+                          project={
+                            projectName ? "Sag · " + projectName : "Sags-id · " + row.project_id
+                          }
+                          version={row.version}
+                          onChoose={cancelOriginal}
+                        />
                         <p className="text-muted-foreground">
                           Nødvendige felter er markeret efter jobkortet på tidspunktet for
                           registreringen.
@@ -631,13 +766,13 @@ export function WorkOrderSubmissionPanel({
                         <button
                           type="button"
                           className={button}
-                          disabled={busy || opening || reviewEditing}
+                          aria-label={`Åbn fastholdt originalfoto ${photoIndex + 1} i afleveringsversion ${row.version} i en ny fane`}
+                          disabled={!canOpenOriginal || busy || opening}
                           onClick={() => void openOriginal(ev.id, ev.original_snapshot.sha256)}
                         >
                           Åbn fastholdt originalfoto
                         </button>
                         <PhotoInspectionHint
-                          key={photoKey(row, ev)}
                           photoKey={photoKey(row, ev)}
                           onFlag={flagPhoto}
                           source={{

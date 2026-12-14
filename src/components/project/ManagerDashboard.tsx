@@ -871,7 +871,9 @@ function Dashboard({ actorId, organizationId }: Scope) {
                 key={name}
                 id={"dashboard-" + (view || to.split("/").at(-1))}
                 to={to}
-                search={view ? { view } : {}}
+                search={
+                  view === "map" && projectId ? { view, project: projectId } : view ? { view } : {}
+                }
                 className={
                   "flex min-h-11 items-center gap-2.5 rounded-lg px-1 text-sm hover:bg-secondary" +
                   focus

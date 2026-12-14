@@ -14,6 +14,7 @@ import {
   submission,
 } from "@/services/__tests__/work-order-submission-fixture";
 const m = vi.hoisted(() => ({
+  auth: vi.fn(),
   context: vi.fn(),
   approval: vi.fn(),
   list: vi.fn(),
@@ -24,6 +25,7 @@ const m = vi.hoisted(() => ({
   followUp: vi.fn(),
   approvedPacket: undefined as WorkOrderReviewContext["packet"] | undefined,
 }));
+vi.mock("@/lib/auth", () => ({ useAuth: m.auth }));
 vi.mock("@tanstack/react-start", () => ({ useServerFn: (fn: unknown) => fn }));
 vi.mock("@tanstack/react-router", () => ({ useBlocker: vi.fn() }));
 vi.mock("@/lib/work-order-submission.functions", () => ({
@@ -76,6 +78,11 @@ vi.mock("../WorkOrderReviewControls", () => ({
     ) : null,
 }));
 let host: HTMLDivElement, root: ReturnType<typeof createRoot>, cache: QueryClient;
+const account = {
+  user: { id: actor },
+  currentOrg: { id: scope.organizationId },
+  currentProject: { id: scope.projectId, name: "Prøvepark Nord" },
+};
 async function settle() {
   await act(async () => {
     await new Promise((resolve) => setTimeout(resolve, 15));
@@ -127,6 +134,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.clearAllMocks();
   m.approvedPacket = undefined;
+  m.auth.mockReturnValue(account);
   m.context.mockResolvedValue(context());
   m.approval.mockResolvedValue(false);
   m.list.mockResolvedValue({ items: [], nextBeforeVersion: null });
@@ -143,6 +151,94 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 describe("submission preparation on the existing task", () => {
+  it("viser den fastholdte kilde og holder bilag, registrering og aflevering adskilt", async () => {
+    const row = submission(3);
+    const photo = row.snapshot.evidence[0];
+    photo.observation_snapshot.version = 2;
+    photo.original_snapshot.capturedAt = "2026-11-02T18:24:00Z";
+    m.list.mockResolvedValue({ items: [row, submission(1)], nextBeforeVersion: null });
+    await render(true);
+    const [source, earlier] = host.querySelectorAll<HTMLDetailsElement>("article details details");
+    const summary = source.querySelector("summary")!;
+    expect(summary.textContent).toBe("Vis kilde");
+    expect(summary.getAttribute("aria-label")).toBe("Vis kilde til foto 1 i afleveringsversion 3");
+    await act(async () => summary.click());
+    expect(source.open).toBe(true);
+    expect(source.textContent).toContain("Prøvepark Nord");
+    expect(source.textContent).toContain("Bilag v1 · Registrering v2");
+    expect(source.textContent).toContain("Afleveringsversion 3");
+    expect(source.querySelector("time")?.dateTime).toBe(photo.original_snapshot.capturedAt);
+    expect(source.querySelector("time")?.textContent).toContain("19.24");
+    expect(earlier.textContent).toContain("Ukendt optagetid");
+    expect(earlier.querySelector("time")).toBeNull();
+    expect(earlier.textContent).toContain("Bilag v1 · Registrering v1");
+    expect(earlier.textContent).toContain("Afleveringsversion 1");
+    expect(m.original).not.toHaveBeenCalled();
+    expect(m.save).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { currentOrg: { id: id(77) } },
+    { currentProject: { id: id(99), name: "Anden sag" } },
+    { currentProject: null },
+  ])("viser sags-id uden at låne navn fra et andet valg (%j)", async (other) => {
+    m.auth.mockReturnValue({ ...account, ...other });
+    m.list.mockResolvedValue({ items: [submission()], nextBeforeVersion: null });
+    await render(true);
+    const source = host.querySelector("article details details")!;
+    expect(source.textContent).toContain(scope.projectId);
+    expect(source.textContent).not.toMatch(/Prøvepark Nord|Anden sag/);
+  });
+
+  it.each(["adgang", "sag", "bruger", "version", "inaktiv", "ny kobling", "valg"])(
+    "ignorerer et sent originalfoto ved skift i %s",
+    async (change) => {
+      const row = submission(2);
+      m.list.mockResolvedValue({ items: [row, submission(1)], nextBeforeVersion: null });
+      let finish!: () => void;
+      m.original.mockReturnValueOnce(
+        new Promise((resolve) => {
+          finish = () =>
+            resolve({
+              url: "https://example.invalid/late",
+              sha256: row.snapshot.evidence[0].original_snapshot.sha256,
+            });
+        }),
+      );
+      await render(true);
+      const open = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+      try {
+        await click("Åbn fastholdt originalfoto");
+        expect(m.original).toHaveBeenCalledTimes(1);
+        if (change === "adgang" || change === "ny kobling") {
+          if (change === "adgang") m.context.mockRejectedValue(new WorkOrderRequestError("access"));
+          else {
+            const replacement = submission(2);
+            replacement.snapshot.evidence[0].version = 2;
+            m.list.mockResolvedValue({ items: [replacement], nextBeforeVersion: null });
+          }
+          await act(async () => {
+            await cache.invalidateQueries({ queryKey: ["work-order-submission", actor] });
+          });
+        } else if (change === "valg") {
+          const sources = host.querySelectorAll<HTMLElement>("article details details summary");
+          await act(async () => sources[1].click());
+        } else {
+          if (change === "sag") m.auth.mockReturnValue({ ...account, currentProject: null });
+          if (change === "bruger") m.auth.mockReturnValue({ ...account, user: { id: id(9) } });
+          await render(true, change !== "inaktiv", change === "version" ? 1 : undefined);
+          m.auth.mockReturnValue(account);
+          await render(true);
+        }
+        await act(async () => finish());
+        expect(open).not.toHaveBeenCalled();
+        expect(m.save).not.toHaveBeenCalled();
+      } finally {
+        open.mockRestore();
+      }
+    },
+  );
+
   it("lader et sent modelsvar på 0,03 ligge efter godkendelse af version 2", async () => {
     const packet = submission(2);
     const original = JSON.stringify(packet);
@@ -333,7 +429,7 @@ describe("submission preparation on the existing task", () => {
     await render();
     const link = host.querySelector<HTMLAnchorElement>('a[href="#source"]')!;
     await act(async () => link.click());
-    const [newer, exact] = host.querySelectorAll("article details");
+    const [newer, exact] = host.querySelectorAll("article > details");
     expect(newer.hasAttribute("open")).toBe(false);
     expect(exact.hasAttribute("open")).toBe(true);
     expect(document.activeElement).toBe(exact.querySelector("summary"));

@@ -29,7 +29,7 @@ type Props = {
   projectId: string;
   organizationId: string | null;
   slug: string;
-  children: (overlay?: ReachOverlay) => ReactNode;
+  children: (overlay: ReachOverlay | undefined, accessVerified: boolean) => ReactNode;
 };
 type Choice = { version: string; segment: string; month: string; photo: string; job: string };
 const empty: Choice = { version: "", segment: "", month: "", photo: "", job: "" };
@@ -39,7 +39,8 @@ const field = "block min-h-11 w-full min-w-0 rounded border p-2 bg-background";
 const link = "inline-flex min-h-11 items-center underline mr-4";
 function denied(error: unknown) {
   const e = error as { code?: string; status?: number; statusCode?: number } | null;
-  return e?.code === "42501" || e?.code === "access" || e?.status === 403 || e?.statusCode === 403;
+  const status = e?.status ?? e?.statusCode;
+  return e?.code === "42501" || e?.code === "access" || status === 401 || status === 403;
 }
 function monthOf(photo: WatercoursePhoto) {
   return (photo.localCaptureDate || photo.capturedAt || "").slice(0, 7);
@@ -56,7 +57,7 @@ function position(photo?: WatercoursePhoto) {
 }
 
 export function ReachMap(props: Props) {
-  const { user, orgId, loading, authError } = useAuth();
+  const { user, orgId, loading, refreshing, authError } = useAuth();
   const { projectId, organizationId } = props;
   const actorId = user?.id;
   const scope = JSON.stringify([actorId, organizationId, projectId]);
@@ -66,6 +67,7 @@ export function ReachMap(props: Props) {
     queryKey: ["reach-map-access", actorId, organizationId, projectId],
     queryFn: () => load({ data: { projectId } }),
     enabled: allowed && !loading,
+    staleTime: 0,
     retry: false,
     gcTime: 0,
     refetchOnMount: "always",
@@ -73,6 +75,7 @@ export function ReachMap(props: Props) {
   const verified =
     allowed &&
     !access.isError &&
+    !access.isPlaceholderData &&
     access.data?.projectId === projectId &&
     access.data.userId === actorId;
   useEffect(() => {
@@ -91,13 +94,13 @@ export function ReachMap(props: Props) {
         organizationId={organizationId}
         actorId={actorId}
         scope={scope}
-        checking={access.isFetching}
-        canEdit={!!access.data?.canPersist && !access.isFetching}
+        checking={!!refreshing || access.fetchStatus !== "idle"}
+        canEdit={!!access.data?.canPersist && !refreshing && access.fetchStatus === "idle"}
       />
     );
   return (
     <>
-      {props.children()}
+      {props.children(undefined, false)}
       <p role="status">
         Projektets vandløb ·{" "}
         {loading || (allowed && access.isFetching)
@@ -133,6 +136,9 @@ function ReachSelection({
   const versions = useQuery({
     queryKey: ["watercourse-versions", organizationId, projectId, actorId],
     queryFn: () => getWatercourseVersions(projectId, organizationId),
+    staleTime: 0,
+    gcTime: 0,
+    refetchOnMount: "always",
     retry: false,
   });
   const photos = useQuery({
@@ -165,6 +171,13 @@ function ReachSelection({
     }
   }, [line, projectId, organizationId]);
   const queries = [versions, photos, observations];
+  // A missing centreline is valid. A failed or pending version read is not proof of access.
+  const accessVerified =
+    !checking &&
+    versions.isSuccess &&
+    versions.fetchStatus === "idle" &&
+    !versions.isPlaceholderData &&
+    ![photos, observations, jobs].some((q) => denied(q.error));
   const message = checking
     ? "Kontrollerer adgang…"
     : queries.some((q) => denied(q.error))
@@ -183,7 +196,7 @@ function ReachSelection({
   if (message || !lines || !line || !photos.data || !observations.data)
     return (
       <>
-        {children()}
+        {children(undefined, accessVerified)}
         <p role="status">Projektets vandløb · {message || "Data mangler"}</p>
       </>
     );
@@ -214,7 +227,7 @@ function ReachSelection({
   };
   return (
     <>
-      {children({ lines, selected: segment?.id ?? "", select, point })}
+      {children({ lines, selected: segment?.id ?? "", select, point }, accessVerified)}
       <section
         className="space-y-3 rounded-xl border p-4 text-sm break-words"
         aria-label="Projektets vandløb"
