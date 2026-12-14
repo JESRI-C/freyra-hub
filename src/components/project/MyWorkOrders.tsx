@@ -164,6 +164,18 @@ function boardLaneFor(task: MyWorkOrder): (typeof boardLanes)[number]["id"] {
   }
 }
 
+function plannedStation(plan: MyWorkOrder["plan"]) {
+  const section = plan.watercourse;
+  if (!section) return null;
+  const { stationFromM: from, stationToM: to } = section;
+  if (from == null && to == null) return null;
+  // Preserve survey precision and direction. An unknown endpoint is not zero.
+  const metres = (value: number) => String(value).replace(".", ",");
+  if (from == null) return `Station til ${metres(to!)} m`;
+  if (to == null) return `Station fra ${metres(from)} m`;
+  return `Station ${metres(from)} til ${metres(to)} m`;
+}
+
 function WorkOrderBoard({
   items,
   onOpen,
@@ -203,6 +215,7 @@ function WorkOrderBoard({
                           start: task.plan.plannedStart,
                           end: task.plan.plannedEnd,
                         })}
+                        {plannedStation(task.plan) && ` · ${plannedStation(task.plan)}`}
                         {task.plan.locationNote && ` · ${task.plan.locationNote}`}
                       </span>
                       {task.task_status && id !== "waiting" && id !== "cancelled" && (
@@ -991,6 +1004,12 @@ function TaskCard({
         {task.plan.title}
       </h2>
       <dl aria-label="Planlagt tid og sted" className="flex flex-wrap gap-x-5 gap-y-1.5 text-sm">
+        {plannedStation(task.plan) && (
+          <div className="min-w-0 break-words">
+            <dt className="sr-only">Planlagt strækning</dt>
+            <dd>{plannedStation(task.plan)}</dd>
+          </div>
+        )}
         {task.plan.locationNote && (
           <div className="flex min-w-0 items-start gap-2">
             <dt>

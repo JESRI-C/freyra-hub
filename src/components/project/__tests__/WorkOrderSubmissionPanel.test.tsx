@@ -88,13 +88,13 @@ async function settle() {
     await new Promise((resolve) => setTimeout(resolve, 15));
   });
 }
-async function render(readOnly = false, active = true, requestedVersion?: number) {
+async function render(readOnly = false, active = true, requestedVersion?: number, account = actor) {
   await act(async () =>
     root.render(
       <QueryClientProvider client={cache}>
         <WorkOrderSubmissionPanel
           scope={scope}
-          actorId={actor}
+          actorId={account}
           actionId={scope.actionId}
           readOnly={readOnly}
           active={active}
@@ -669,4 +669,62 @@ describe("submission preparation on the existing task", () => {
     await render(false, true);
     expect(m.context.mock.calls.length).toBe(dirtyCalls);
   });
+});
+
+describe("original photo in the manager's review", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    m.original.mockReset();
+  });
+  const button = "Åbn fastholdt originalfoto";
+  const signed = { url: "https://example.invalid/test", sha256: "a".repeat(64) };
+  function setup() {
+    const open = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    m.list.mockResolvedValue({ items: [submission(2), submission(1)], nextBeforeVersion: null });
+    return open;
+  }
+  it("only opens a signed original matching the pinned SHA-256", async () => {
+    const open = setup();
+    m.original
+      .mockResolvedValueOnce({ ...signed, sha256: "b".repeat(64) })
+      .mockResolvedValueOnce(signed);
+    await render(false, true, 2);
+    await click(button);
+    expect(open).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("Originalen svarer ikke");
+    await click(button);
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(m.original).toHaveBeenLastCalledWith({
+      data: { ...scope, expectedActorId: actor, id: submission(2).snapshot.evidence[0].id },
+    });
+  });
+  it.each(["version", "panel", "account"])(
+    "discards a late response after %s changes and returns",
+    async (change) => {
+      const open = setup();
+      let done!: (r: typeof signed) => void;
+      m.original
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              done = resolve;
+            }),
+        )
+        .mockResolvedValueOnce(signed);
+      await render(false, true, 2);
+      await click(button);
+      if (change === "account") {
+        m.context.mockResolvedValue({ ...context(), user_id: id(777) });
+        await render(false, true, 2, id(777));
+        m.context.mockResolvedValue(context());
+      } else if (change === "panel") await render(false, false, 2);
+      else await render(false, true, 1);
+      await render(false, true, 2);
+      await act(async () => done(signed));
+      await settle();
+      expect(open).not.toHaveBeenCalled();
+      await click(button);
+      expect(open).toHaveBeenCalledTimes(1);
+    },
+  );
 });

@@ -43,7 +43,7 @@ export async function uploadFieldPhoto(input: {
   const session = await supabase.auth.getSession();
   const actor = session.data.session?.user.id,
     token = session.data.session?.access_token;
-  if (!actor || !token) throw new Error("Upload kræver en aktiv session.");
+  if (session.error || !actor || !token) throw new Error("Upload kræver en aktiv session.");
   if (input.expectedActorId && input.expectedActorId !== actor)
     throw new Error("Sessionen er ændret. Originalen tilhører en anden bruger.");
   const db = createActorBoundSupabaseClient(actor) as unknown as RpcClient;
@@ -61,9 +61,12 @@ export async function uploadFieldPhoto(input: {
   // A plan can be reopened under another account while begin is in flight.
   const checkActive = async () => {
     const current = await supabase!.auth.getSession();
-    if (input.signal?.aborted)
-      throw new Error("Uploaden er sat på pause. Behold originalfilen.");
-    if (current.error || current.data.session?.user.id !== actor || !current.data.session.access_token)
+    if (input.signal?.aborted) throw new Error("Uploaden er sat på pause. Behold originalfilen.");
+    if (
+      current.error ||
+      current.data.session?.user.id !== actor ||
+      !current.data.session.access_token
+    )
       throw new Error("Sessionen er ændret. Behold originalen og genoptag med samme bruger.");
   };
   await checkActive();
@@ -73,13 +76,18 @@ export async function uploadFieldPhoto(input: {
     let finalized = await db.rpc("finalize_field_photo_upload", args);
     if (input.signal?.aborted) throw new Error("Uploaden er sat på pause. Behold originalfilen.");
     if (finalized.error?.code === "P0002") {
+      await checkActive();
       await uploadWithTus({
         file: input.file,
         projectUrl: requireSupabaseUrl(),
         accessToken: token,
         getAccessToken: async () => {
           const current = await supabase!.auth.getSession();
-          if (current.data.session?.user.id !== actor || !current.data.session.access_token)
+          if (
+            current.error ||
+            current.data.session?.user.id !== actor ||
+            !current.data.session.access_token
+          )
             throw new Error("Din session er ændret. Overførslen er sat på pause.");
           return current.data.session.access_token;
         },
@@ -102,6 +110,7 @@ export async function uploadFieldPhoto(input: {
     if (upload.created_by !== actor || JSON.stringify(upload.payload) !== JSON.stringify(payload))
       throw new Error("Kvitteringen tilhører en anden bruger eller opgave. Behold originalen.");
     if (!upload.received_at) throw new Error("Serveren har ikke bekræftet modtagelsen.");
+    await checkActive();
   }
   if (input.signal?.aborted)
     throw new Error(

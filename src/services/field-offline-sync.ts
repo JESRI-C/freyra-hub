@@ -57,10 +57,6 @@ export async function drainFieldOfflineQueue(
     const abort = () => transfer.abort();
     outerSignal.addEventListener("abort", abort, { once: true });
     if (outerSignal.aborted) transfer.abort();
-    const ensureReady = () => {
-      if (transfer.signal.aborted || !deps.isCurrent() || !deps.online())
-        throw new OfflineSyncError("retry");
-    };
     const heartbeat = setInterval(() => {
       void store
         .renew(actorId, item.id, leaseId)
@@ -69,21 +65,23 @@ export async function drainFieldOfflineQueue(
         })
         .catch(abort);
     }, 20_000);
+    const ensureActive = () => {
+      if (!deps.online() || !deps.isCurrent() || outerSignal.aborted || transfer.signal.aborted)
+        throw new OfflineSyncError("retry");
+    };
     try {
-      ensureReady();
+      ensureActive();
       await within(deps.authorize(actorId, item.projectId), transfer.signal, 20_000);
-      ensureReady();
+      ensureActive();
       let result: unknown;
       if (item.kind === "photo") {
         const blob = await store.original(actorId, item.id);
-        if (
-          !blob ||
-          blob.size !== item.payload.sizeBytes ||
-          (await sha256(blob)) !== item.payload.sha256
-        )
-          throw new OfflineSyncError("blocked");
-        // The account or connectivity may have changed during the local read and checksum.
-        ensureReady();
+        ensureActive();
+        if (!blob || blob.size !== item.payload.sizeBytes) throw new OfflineSyncError("blocked");
+        const digest = await sha256(blob);
+        // sendPhoto starts before within() can observe an abort. Check after both awaits.
+        ensureActive();
+        if (digest !== item.payload.sha256) throw new OfflineSyncError("blocked");
         const file = new File([blob], item.payload.originalName, {
           type: item.payload.mimeType,
           lastModified: item.fileLastModified,
@@ -96,8 +94,7 @@ export async function drainFieldOfflineQueue(
       } else {
         result = await within(deps.sendJob(item, transfer.signal), transfer.signal, 60_000);
       }
-      if (!deps.isCurrent() || outerSignal.aborted || transfer.signal.aborted)
-        throw new OfflineSyncError("retry");
+      ensureActive();
       const accepted = await store.complete(actorId, item.id, leaseId, result);
       if (accepted) completed++;
     } catch (error) {

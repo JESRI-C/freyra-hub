@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   calendarDay,
+  visitConflicts,
   currentPlanningDay,
   hasPlanningPeriod,
   plannedOnDay,
@@ -51,5 +52,31 @@ describe("manager work-order planning dates", () => {
       expect(hasPlanningPeriod(job)).toBe(false);
       expect(plannedOnDay(job, "2026-11-23")).toBe(false);
     }
+  });
+});
+
+describe("Prøvepark Nord · shared visit resources", () => {
+  const a = { id: "A", date: "2026-12-15", start: 660, end: 720, person: "Ida", gear: "GPS 1" };
+  it.each(["gear", "person"])("matches normalized %s even with import whitespace", (field) => {
+    const b = {
+      ...a,
+      id: "B",
+      person: "Bo",
+      gear: "GPS 2",
+      [field]: " " + a[field as "gear" | "person"] + " ",
+    };
+    expect(visitConflicts(a, [b])).toEqual([b]);
+  });
+  it.each(["person", "gear", "id"])("rejects a blank %s", (field) => {
+    expect(() => visitConflicts({ ...a, [field]: "  " }, [])).toThrow(RangeError);
+  });
+  it("permits no equipment, adjacent meetings and moving the same visit", () => {
+    expect(
+      visitConflicts({ ...a, gear: null }, [
+        a,
+        { ...a, id: "B", end: 660, start: 600 },
+        { ...a, id: "C", person: "Bo", gear: null },
+      ]),
+    ).toEqual([]);
   });
 });

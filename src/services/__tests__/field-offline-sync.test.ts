@@ -262,3 +262,33 @@ describe("offline synchronization", () => {
     store.close();
   });
 });
+
+describe("an interrupted original read", () => {
+  it.each(["offline", "switched", "aborted"])(
+    "retains the original without sending after %s",
+    async (event) => {
+      const f = await fixture();
+      const store = await openFieldOfflineStore(new IDBFactory());
+      const deps = dependencies();
+      const controller = new AbortController();
+      try {
+        await store.enqueue(f.item, f.blob);
+        const read = store.original.bind(store);
+        vi.spyOn(store, "original").mockImplementationOnce(async (owner, key) => {
+          const original = await read(owner, key);
+          if (event === "offline") deps.online = () => false;
+          if (event === "switched") deps.isCurrent = () => false;
+          if (event === "aborted") controller.abort();
+          return original;
+        });
+        deps.sendPhoto = vi.fn(async () => f.result);
+        await drainFieldOfflineQueue(store, actor, deps, controller.signal);
+        expect(deps.sendPhoto).not.toHaveBeenCalled();
+        expect((await store.items(actor))[0].state).toBe("retry");
+        expect(await (await read(actor, f.item.id))?.text()).toBe("untouched original");
+      } finally {
+        store.close();
+      }
+    },
+  );
+});

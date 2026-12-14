@@ -397,7 +397,7 @@ export function WorkOrderSubmissionPanel({
     try {
       const result = await originalFn({ data: { ...task, id, expectedActorId: actorId } });
       if (originalRequest.current !== request || !current()) return;
-      if (!expectedSha256 || result.sha256 !== expectedSha256)
+      if (!/^[a-f0-9]{64}$/.test(expectedSha256) || result.sha256 !== expectedSha256)
         throw new Error("Originalen svarer ikke til den gemte aflevering. Genindlæs og prøv igen.");
       const link = document.createElement("a");
       link.href = result.url;

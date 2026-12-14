@@ -1068,3 +1068,42 @@ describe("work-order plan editor", () => {
     expect(editing).toHaveBeenLastCalledWith(true);
   });
 });
+
+it.each(["point", "invalid", "duplicate"])(
+  "keeps the N2 visit map consistent with field directions (%s)",
+  async (mode) => {
+    const saved = row();
+    m.history.mockResolvedValue({
+      items: [{ ...saved, plan: { ...saved.plan, siteId: id(20) } }],
+      nextBeforeVersion: null,
+    });
+    const site = {
+      id: id(20),
+      name: "N2",
+      centroid_lat: 55.6,
+      centroid_lng: 9.1,
+      geometry_geojson: { type: "Point", coordinates: [9.502394, mode === "invalid" ? 95 : 55.7] },
+    };
+    m.sites.mockResolvedValue(
+      mode === "duplicate" ? [site, { ...site, centroid_lng: 9.4 }] : [site],
+    );
+    await open(false);
+    const details = [...host.querySelectorAll("summary")].find(
+      (x) => x.textContent === "Vis besøg på kort",
+    )!.parentElement as HTMLDetailsElement;
+    await act(async () => {
+      details.open = true;
+      details.dispatchEvent(new Event("toggle", { bubbles: true }));
+    });
+    await settle();
+    const panel = host.querySelector('[aria-label="Besøg i planlagt rækkefølge"]')!;
+    expect(panel).toBeTruthy();
+    if (mode === "point") {
+      expect(panel.textContent).toContain("55.7, 9.502394");
+      expect(panel.textContent).not.toContain("55.6, 9.1");
+    } else {
+      expect(panel.textContent).toContain("Ingen kortposition");
+      expect(panel.querySelector("button")).toBeNull();
+    }
+  },
+);

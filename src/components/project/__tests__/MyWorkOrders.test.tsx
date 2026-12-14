@@ -3,7 +3,7 @@ import React, { act } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
-import { emptyWorkOrderPlan } from "@/lib/work-order-plan";
+import { emptyWorkOrderPlan, emptyWorkOrderWatercourse } from "@/lib/work-order-plan";
 import type { ManagerMapFeature } from "../manager-work-order-map-data";
 import type { ManagerMapViewport } from "../ManagerWorkOrderMap";
 const m = vi.hoisted(() => ({
@@ -657,6 +657,43 @@ describe("mobile personal tasks", () => {
     expect(m.load.mock.calls.length).toBeGreaterThan(loads);
   });
 
+  it.each([
+    [120, 180, "120 til 180 m"],
+    [0, 60, "0 til 60 m"],
+    [120, null, "fra 120 m"],
+    [null, 180, "til 180 m"],
+  ] as const)(
+    "shows saved stationing even without a location note (%s, %s)",
+    async (from, to, label) => {
+      m.load.mockResolvedValue({
+        items: [
+          {
+            ...task,
+            assignment_mode: "person",
+            can_claim: false,
+            can_execute: true,
+            plan: {
+              ...task.plan,
+              profile: "watercourse",
+              watercourseVersionId: id(16),
+              watercourse: {
+                ...emptyWorkOrderWatercourse(),
+                stationFromM: from,
+                stationToM: to,
+                measurementSource: "L2",
+              },
+            },
+          },
+        ],
+        nextAfterActionId: null,
+      });
+      await render();
+      const preview = host.querySelector('dl[aria-label="Planlagt tid og sted"]');
+      expect(preview?.textContent).toContain(label);
+      expect(preview?.textContent).not.toContain("null");
+    },
+  );
+
   it("shows the saved plan window and location before an assigned worker opens the task", async () => {
     const assigned = {
       ...task,
@@ -1245,5 +1282,53 @@ describe("mobile personal tasks", () => {
     await act(async () => fail(new Error("Synthetic claim failure")));
     await flush();
     expect(m.blocker.mock.lastCall?.[0].shouldBlockFn()).toBe(false);
+  });
+});
+
+describe("N2 visit directions", () => {
+  const record = {
+    id: id(42),
+    name: "N2",
+    geometry_geojson: { type: "Point", coordinates: [9.502394, 55.7] },
+  };
+  const section = () => host.querySelector('[aria-label="Vejvisning til arbejdssteder"]')!;
+  async function show(data: unknown[]) {
+    m.load.mockResolvedValue({
+      items: [
+        {
+          ...task,
+          plan: { ...task.plan, siteId: null, visitStops: [{ siteId: id(42), name: "N2" }] },
+        },
+      ],
+      nextAfterActionId: null,
+    });
+    m.sites.mockResolvedValue({ error: null, data });
+    await render();
+    await openTask();
+    await flush();
+  }
+  it("withholds conflicting directions for a renamed stop", async () => {
+    await show([{ ...record, name: "N3" }]);
+    expect(section().querySelector("a")).toBeNull();
+    expect(section().textContent).toContain("N2");
+    expect(section().textContent).toContain("N3");
+  });
+  it("does not choose the last point when the same stop occurs twice", async () => {
+    await show([
+      record,
+      { ...record, geometry_geojson: { type: "Point", coordinates: [9.5, 55.7] } },
+    ]);
+    expect(section().querySelector("a")).toBeNull();
+  });
+  it("removes cached directions after a failed access refresh", async () => {
+    await show([{ ...record, name: " N2 " }]);
+    expect(section().querySelector("a")).toBeTruthy();
+    m.sites.mockResolvedValue({ data: null, error: { message: "Access changed" } });
+    await act(async () => {
+      await cache.invalidateQueries({ queryKey: ["field-work-directions"] });
+    });
+    await flush();
+    expect(section().querySelector('[role="alert"]')).toBeTruthy();
+    expect(section().querySelector("a")).toBeNull();
   });
 });

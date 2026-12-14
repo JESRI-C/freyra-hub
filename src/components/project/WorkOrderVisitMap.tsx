@@ -19,12 +19,15 @@ function validPosition(lat: unknown, lng: unknown) {
 
 function position(site?: Site) {
   if (!site) return undefined;
-  const centroid = validPosition(site.centroid_lat, site.centroid_lng);
-  if (centroid) return centroid;
+  // Field directions use the actual Point. A stale centroid must not replace it.
   const geometry = site.geometry_geojson;
-  if (geometry?.type === "Point" && Array.isArray(geometry.coordinates))
-    return validPosition(geometry.coordinates[1], geometry.coordinates[0]);
-  return undefined;
+  if (geometry?.type === "Point") {
+    const xy = geometry.coordinates;
+    return Array.isArray(xy) && xy.every((n) => Number.isFinite(n))
+      ? validPosition(xy[1], xy[0])
+      : undefined;
+  }
+  return validPosition(site.centroid_lat, site.centroid_lng);
 }
 
 export function WorkOrderVisitMap({
@@ -47,7 +50,8 @@ export function WorkOrderVisitMap({
     }
   }
   const { stops, points, bounds, segments } = useMemo(() => {
-    const byId = new Map(sites.map((site) => [site.id, site]));
+    const byId = new Map<string, Site | undefined>();
+    for (const site of sites) byId.set(site.id, byId.has(site.id) ? undefined : site);
     const ordered = [
       ...(plan.siteId
         ? [{ siteId: plan.siteId, name: byId.get(plan.siteId)?.name ?? "Hovedlokalitet" }]
@@ -57,6 +61,7 @@ export function WorkOrderVisitMap({
     const stops = ordered.map((stop, index) => ({
       ...stop,
       number: index + 1,
+      currentName: byId.get(stop.siteId)?.name,
       position: position(byId.get(stop.siteId)),
     }));
     const points = stops.flatMap((stop) =>
@@ -126,6 +131,12 @@ export function WorkOrderVisitMap({
               {point ? (
                 <div className="space-y-1">
                   <p className="font-medium">{stop.name}</p>
+                  {stop.currentName &&
+                    stop.currentName.trim().normalize() !== stop.name.trim().normalize() && (
+                      <p role="alert">
+                        Stedet hedder nu {stop.currentName}. Kontrollér den gemte plan.
+                      </p>
+                    )}
                   <p className="select-text text-sm tabular-nums">{coordinates}</p>
                   <div className="flex flex-wrap gap-2">
                     <button

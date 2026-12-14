@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useEffect, useRef, useState } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { useBlocker } from "@tanstack/react-router";
@@ -196,16 +196,38 @@ export function WorkOrderEvidencePanel({
       if (alive.current) setBusy(false);
     }
   }
-  async function openOriginal(row: { id: string }, captured = false) {
-    if (!authorized || inFlight.current) return;
+  // Invalidate pending links even if the user switches back before signing completes.
+  const originalEpoch = useRef(0);
+  useLayoutEffect(() => {
+    const epochRef = originalEpoch;
+    return () => {
+      epochRef.current++;
+    };
+  }, [
+    actorId,
+    scope.organizationId,
+    scope.projectId,
+    actionId,
+    authorized,
+    history.data,
+    history.isError,
+    capturedPhotos.data,
+    capturedPhotos.isError,
+  ]);
+  async function openOriginal(id: string, expectedHash: string | null, captured = false) {
+    if (!authorized || inFlight.current || (captured ? capturedPhotos.isError : history.isError))
+      return;
+    const epoch = originalEpoch.current;
     inFlight.current = true;
     setOpening(true);
     setError("");
     try {
       const result = await (captured ? capturedOriginalFn : originalFn)({
-        data: { ...task, id: row.id, expectedActorId: actorId },
+        data: { ...task, id, expectedActorId: actorId },
       });
-      if (!alive.current) return;
+      if (!alive.current || originalEpoch.current !== epoch) return;
+      if (expectedHash !== null && result.sha256 !== expectedHash)
+        throw new Error("Fotoet matcher ikke den valgte original.");
       // The URL is short-lived and never placed in query storage, persistent state or metadata.
       const link = document.createElement("a");
       link.href = result.url;
@@ -214,7 +236,7 @@ export function WorkOrderEvidencePanel({
       link.referrerPolicy = "no-referrer";
       link.click();
     } catch (failure) {
-      if (alive.current)
+      if (alive.current && originalEpoch.current === epoch)
         setError(failure instanceof Error ? failure.message : "Originalen kunne ikke åbnes.");
     } finally {
       inFlight.current = false;
@@ -287,7 +309,7 @@ export function WorkOrderEvidencePanel({
                         <button
                           className={button}
                           disabled={locked}
-                          onClick={() => void openOriginal(photo, true)}
+                          onClick={() => void openOriginal(photo.id, photo.sha256, true)}
                         >
                           Åbn optaget original: {photo.label}
                         </button>
@@ -621,7 +643,7 @@ export function WorkOrderEvidencePanel({
                     type="button"
                     className={button}
                     disabled={busy || opening}
-                    onClick={() => void openOriginal(row)}
+                    onClick={() => void openOriginal(row.id, row.original_snapshot.sha256)}
                   >
                     Åbn originalfoto
                   </button>

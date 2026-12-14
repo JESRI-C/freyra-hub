@@ -394,3 +394,36 @@ describe("task documentation UI", () => {
     expect(button("Hent opgavens fotos igen")).toBeTruthy();
   });
 });
+
+it.each(["ok", "digest", "actor"])(
+  "checks a late original against the evidence binding (%s)",
+  async (mode) => {
+    let resolve!: (value: unknown) => void;
+    m.original.mockImplementationOnce(
+      () =>
+        new Promise((done) => {
+          resolve = done;
+        }),
+    );
+    const anchor = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    try {
+      await render(false);
+      await click("Åbn originalfoto");
+      expect(m.original).toHaveBeenCalledOnce();
+      if (mode === "actor") {
+        await render(false, id(2));
+        await render(false, actor);
+      }
+      await act(async () =>
+        resolve({
+          url: "https://example.invalid/original",
+          sha256: mode === "digest" ? "b".repeat(64) : version().original_snapshot.sha256,
+        }),
+      );
+      expect(anchor).toHaveBeenCalledTimes(mode === "ok" ? 1 : 0);
+      if (mode === "digest") expect(host.textContent).toContain("matcher ikke");
+    } finally {
+      anchor.mockRestore();
+    }
+  },
+);
