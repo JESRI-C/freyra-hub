@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { deniedLayer, readReachLayer } from "./reach-layer";
 import { useQuery } from "@tanstack/react-query";
 import { ProjectGeometryMap } from "@/components/data-foundation/ProjectGeometryMap";
 import type { ProjectGeometry } from "@/lib/supabase/types";
@@ -7,6 +8,11 @@ import { listWatercourseObservations } from "@/services/watercourse-observations
 import { listWatercoursePhotos } from "@/services/project-media-service";
 import { listFieldJobActionsForActor } from "@/services/field-job-cards-service";
 import { WatercourseObservationPanel } from "./WatercourseObservationPanel";
+import {
+  resolveSavedObservation,
+  type SavedObservation,
+  type ReturnAction,
+} from "./saved-observation";
 import { ReachEvidence } from "./ReachEvidence";
 import { selectAt } from "./reach-selection";
 import {
@@ -72,6 +78,9 @@ function ReachContent(props: Props) {
     }
     wasAway.current = !map;
   }, [map]);
+  // Keep the existing prefixes for invalidation, but never join a request
+  // from a previous visit or from an independently mounted editor.
+  const visit = useId();
   const opts = {
     enabled: started && props.access !== "checking",
     retry: false as const,
@@ -79,23 +88,26 @@ function ReachContent(props: Props) {
   };
   const versions = useQuery({
     ...opts,
-    queryKey: ["watercourse-versions", organizationId, projectId, actorId],
-    queryFn: () => getWatercourseVersions(projectId, organizationId),
+    queryKey: ["watercourse-versions", organizationId, projectId, actorId, visit],
+    queryFn: ({ signal }) =>
+      readReachLayer(signal, () => getWatercourseVersions(projectId, organizationId)),
   });
   const observations = useQuery({
     ...opts,
-    queryKey: ["watercourse-observations", organizationId, projectId, actorId],
-    queryFn: () => listWatercourseObservations(projectId, organizationId),
+    queryKey: ["watercourse-observations", organizationId, projectId, actorId, visit],
+    queryFn: ({ signal }) =>
+      readReachLayer(signal, () => listWatercourseObservations(projectId, organizationId)),
   });
   const photos = useQuery({
     ...opts,
-    queryKey: ["observation-photos", actorId, projectId, organizationId],
-    queryFn: () => listWatercoursePhotos(projectId),
+    queryKey: ["observation-photos", actorId, projectId, organizationId, visit],
+    queryFn: ({ signal }) => readReachLayer(signal, () => listWatercoursePhotos(projectId)),
   });
   const jobs = useQuery({
     ...opts,
-    queryKey: ["reach-jobs", actorId, organizationId, projectId],
-    queryFn: ({ signal }) => listFieldJobActionsForActor(scope, actorId, signal),
+    queryKey: ["reach-jobs", actorId, organizationId, projectId, visit],
+    queryFn: ({ signal }) =>
+      readReachLayer(signal, () => listFieldJobActionsForActor(scope, actorId, signal)),
   });
   const lines = useMemo(
     () =>
@@ -130,7 +142,8 @@ function ReachContent(props: Props) {
     [line, s, photo, form],
   );
   const queries = [versions, observations, photos];
-  const error = queries.find((q) => q.isError);
+  const denied = queries.find((q) => q.isError && deniedLayer(q.error));
+  const error = denied ?? queries.find((q) => q.isError);
   const pending = queries.some((q) => q.isPending);
   const checking =
     queries.some((q) => q.isFetching) || jobs.isFetching || props.access === "checking";
@@ -148,6 +161,34 @@ function ReachContent(props: Props) {
     set(next);
     setLinked(false);
     setForm(false);
+  };
+  const mapReturn = (saved: SavedObservation): ReturnAction => {
+    if (checking || pending) return { message: "Kontrollerer den gemte observation…" };
+    const target =
+      !error &&
+      photo &&
+      seg &&
+      resolveSavedObservation(saved, observations.data ?? [], { ...s, ...scope, actorId });
+    if (!target)
+      return {
+        message: "Registreringen kan ikke bekræftes på kortet. Dit tidligere valg er bevaret.",
+      };
+    if (target.outside)
+      return {
+        message:
+          "Gemt i " + target.outside + ", uden for den valgte måned. Dit kortvalg er uændret.",
+      };
+    const id = target.id;
+    if (!id || !options.some((o) => o.id === id))
+      return { message: "Registreringen kan ikke bekræftes på kortet." };
+    return {
+      message: "Observationen er gemt til faglig gennemgang.",
+      show: () => {
+        change({ ...s, observationId: id });
+        heading.current?.focus();
+        heading.current?.scrollIntoView({ block: "start" });
+      },
+    };
   };
   const go = (dest: "handlinger" | "rapporter") => {
     if (ready) {
@@ -170,7 +211,9 @@ function ReachContent(props: Props) {
   if (error)
     return map || linked ? (
       <p role="alert">
-        Kortets kilder kunne ikke åbnes. Kontrollér din adgang.{" "}
+        {denied
+          ? "Ingen adgang til kortets kilder i denne sag."
+          : "Kortets kilder er ukendte. Data kunne ikke hentes."}{" "}
         <button className={button} onClick={() => void error.refetch()}>
           Hent igen
         </button>
@@ -466,12 +509,19 @@ function ReachContent(props: Props) {
             </button>
             {form && (
               <WatercourseObservationPanel
+                mapReturn={mapReturn}
                 {...scope}
                 actorId={actorId}
                 canEdit
                 place={
                   line && seg && photo && line.id === versions.data?.[0]?.id
-                    ? { version: line.id, segment: seg.id, photo: photo.id }
+                    ? {
+                        version: line.id,
+                        segment: seg.id,
+                        photo: photo.id,
+                        sha256: photo.sha256,
+                        actionId: photo.actionId,
+                      }
                     : undefined
                 }
               />

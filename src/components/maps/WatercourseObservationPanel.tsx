@@ -1,5 +1,7 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { deniedLayer, readReachLayer } from "./reach-layer";
+import { registeredSource, matchesOriginal, type MapPhoto } from "./registration-source";
 import { Card } from "@/components/ui-bits";
 import {
   getProjectMedia,
@@ -20,16 +22,20 @@ import {
   observationQualityLabel,
   type ObservationKind,
 } from "@/services/watercourse-observations";
+import type { SavedObservation, ReturnAction } from "./saved-observation";
 interface Props {
+  mapReturn?: (saved: SavedObservation) => ReturnAction;
   projectId: string;
   organizationId: string;
   actorId: string;
   canEdit: boolean;
-  place?: { version: string; segment: string; photo: string };
+  place?: { version: string; segment: string } & MapPhoto;
 }
 
 export function WatercourseObservationPanel(props: Props) {
   const [opened, setOpened] = useState(false);
+  if (!props.projectId || !props.organizationId || !props.actorId)
+    return <p role="alert">Ingen adgang til registreringen.</p>;
   return (
     <details
       className="rounded-xl border bg-card p-4"
@@ -40,7 +46,12 @@ export function WatercourseObservationPanel(props: Props) {
       <summary className="cursor-pointer font-semibold">
         Vandløbsstrækninger og fotoobservationer
       </summary>
-      {opened && <WatercourseRegistration {...props} />}
+      {opened && (
+        <WatercourseRegistration
+          key={JSON.stringify([props.actorId, props.organizationId, props.projectId, props.place])}
+          {...props}
+        />
+      )}
     </details>
   );
 }
@@ -49,20 +60,35 @@ function useSelectedPhoto(
   projectId: string,
   actorId: string,
   id: string,
-  candidate?: WatercoursePhoto,
+  candidate: WatercoursePhoto | undefined,
+  visit: string,
 ) {
   const query = useQuery({
-    queryKey: ["watercourse-original", actorId, projectId, id],
-    enabled: Boolean(id),
+    queryKey: [
+      "watercourse-original",
+      actorId,
+      projectId,
+      id,
+      visit,
+      candidate?.sha256,
+      candidate?.actionId,
+    ],
+    enabled: Boolean(id && candidate),
     gcTime: 0,
     retry: false,
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
+      if (!candidate) throw new Error("Fotoet mangler i fotoregistret.");
       const result = await getProjectMedia(projectId, id);
+      signal.throwIfAborted();
       if (!result.data) throw new Error(result.error ?? "Originalfotoet kunne ikke åbnes.");
+      if (!matchesOriginal(projectId, candidate, result.data))
+        throw new Error(
+          "Originalen matcher ikke fotoregistret. Forny adgangen til billedet, eller vælg en anden kilde.",
+        );
       return result.data;
     },
   });
-  const data = query.error || query.isFetching ? undefined : query.data;
+  const data = !candidate || query.error || query.isFetching ? undefined : query.data;
   const photo =
     data && candidate
       ? {
@@ -72,26 +98,42 @@ function useSelectedPhoto(
           localCaptureDate: candidate.localCaptureDate,
         }
       : data;
-  return { photo, error: query.error, reload: query.refetch };
+  return {
+    photo,
+    loading: query.isFetching,
+    error: query.error,
+    reload: () => candidate && query.refetch(),
+  };
 }
 
-function WatercourseRegistration({ projectId, organizationId, actorId, canEdit, place }: Props) {
+function WatercourseRegistration({
+  mapReturn,
+  projectId,
+  organizationId,
+  actorId,
+  canEdit,
+  place,
+}: Props) {
   const client = useQueryClient();
   const [draft, setDraft] = useState<LineString | null>(null);
+  const visit = useId();
+  const options = { gcTime: 0, retry: false as const };
   const media = useQuery({
-    queryKey: ["observation-photos", actorId, projectId],
-    refetchOnMount: place ? false : true,
-    queryFn: () => listWatercoursePhotos(projectId),
+    queryKey: ["observation-photos", actorId, projectId, organizationId, visit],
+    ...options,
+    queryFn: ({ signal }) => readReachLayer(signal, () => listWatercoursePhotos(projectId)),
   });
   const versions = useQuery({
-    queryKey: ["watercourse-versions", organizationId, projectId, actorId],
-    refetchOnMount: place ? false : true,
-    queryFn: () => getWatercourseVersions(projectId, organizationId),
+    queryKey: ["watercourse-versions", organizationId, projectId, actorId, visit],
+    ...options,
+    queryFn: ({ signal }) =>
+      readReachLayer(signal, () => getWatercourseVersions(projectId, organizationId)),
   });
   const observations = useQuery({
-    queryKey: ["watercourse-observations", organizationId, projectId, actorId],
-    refetchOnMount: place ? false : true,
-    queryFn: () => listWatercourseObservations(projectId, organizationId),
+    queryKey: ["watercourse-observations", organizationId, projectId, actorId, visit],
+    ...options,
+    queryFn: ({ signal }) =>
+      readReachLayer(signal, () => listWatercourseObservations(projectId, organizationId)),
   });
   const [beforeId, setBeforeId] = useState(place?.photo ?? ""),
     [afterId, setAfterId] = useState(""),
@@ -109,27 +151,28 @@ function WatercourseRegistration({ projectId, organizationId, actorId, canEdit, 
       latest.organization_id === organizationId &&
       segmentId === place.segment &&
       beforeId === place.photo);
-  const visible = observations.data?.filter(
-    (o) =>
-      !place ||
-      (o.project_id === projectId &&
-        o.organization_id === organizationId &&
-        o.centerline_version_id === place.version &&
-        o.segment_id === place.segment &&
-        o.source_ids.includes(place.photo)),
-  );
-  const primary = useSelectedPhoto(
-    projectId,
-    actorId,
-    beforeId,
-    media.data?.find((m) => m.id === beforeId),
-  );
-  const secondary = useSelectedPhoto(
-    projectId,
-    actorId,
-    afterId,
-    media.data?.find((m) => m.id === afterId),
-  );
+  const lists = [media, versions, observations];
+  const denied = lists.some((q) => deniedLayer(q.error));
+  const pending = lists.some((q) => q.isPending || q.isFetching);
+  const failed = lists.some((q) => q.isError);
+  const visible =
+    pending || failed
+      ? undefined
+      : observations.data?.filter(
+          (o) =>
+            o.project_id === projectId &&
+            o.organization_id === organizationId &&
+            (!place ||
+              (o.centerline_version_id === place.version &&
+                o.segment_id === place.segment &&
+                o.source_ids.includes(place.photo))),
+        );
+  const rows = !pending && !failed && matchesPlace ? (media.data ?? []) : [];
+  const first = registeredSource(rows, projectId, beforeId, place);
+  const second = afterId !== beforeId ? registeredSource(rows, projectId, afterId) : undefined;
+  const primary = useSelectedPhoto(projectId, actorId, beforeId, first, visit);
+  const secondary = useSelectedPhoto(projectId, actorId, afterId, second, visit);
+  const unavailable = !!((beforeId && !first) || (afterId && !second));
   const before = primary.photo,
     after = secondary.photo;
   const photoData = (m: ProjectMediaItem, light: string) => ({
@@ -148,22 +191,23 @@ function WatercourseRegistration({ projectId, organizationId, actorId, canEdit, 
       ? photoPairFlags(photoData(before, beforeLight), photoData(after, afterLight))
       : ["comparison_not_selected", ...(before && !before.coordinates ? ["missing_gps"] : [])];
   const add = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
       if (
         !canEdit ||
         !matchesPlace ||
-        media.isError ||
-        media.isFetching ||
-        !media.data?.some((m) => m.id === beforeId) ||
+        pending ||
+        failed ||
+        unavailable ||
+        !first ||
         before?.id !== beforeId ||
-        (afterId && (!media.data.some((m) => m.id === afterId) || after?.id !== afterId)) ||
+        (afterId && (!second || after?.id !== afterId)) ||
         !latest ||
         !latest.segments.some((s) => s.id === segmentId) ||
         !before ||
         (afterId && !after)
       )
         throw new Error("Vælg kildefoto og delstrækning i seneste linjeversion.");
-      return createWatercourseObservation({
+      const input = {
         project_id: projectId,
         organization_id: organizationId,
         centerline_version_id: latest.id,
@@ -188,16 +232,21 @@ function WatercourseRegistration({ projectId, organizationId, actorId, canEdit, 
                 afterLight: after ? afterLight || null : null,
               }
             : null,
-      });
+      } satisfies Parameters<typeof createWatercourseObservation>[0];
+      const previous = observations.data;
+      const receipt = await createWatercourseObservation(input);
+      const reused = previous?.some((row) => row.id === receipt?.id) ?? true;
+      return { input, receipt, reused };
     },
-    onSuccess: () => {
-      setText("");
-      setFeatureKey("");
-      void client.invalidateQueries({
+    onSuccess: async ({ input }) => {
+      setText((value) => (value === input.text ? "" : value));
+      setFeatureKey((value) => (value === input.feature_key ? "" : value));
+      await client.invalidateQueries({
         queryKey: ["watercourse-observations", organizationId, projectId],
       });
     },
   });
+  const saved = place && add.data && mapReturn ? mapReturn(add.data) : undefined;
   const approve = useMutation({
     mutationFn: (id: string) => {
       if (!canEdit) throw new Error("Redigeringsadgang er påkrævet.");
@@ -218,15 +267,17 @@ function WatercourseRegistration({ projectId, organizationId, actorId, canEdit, 
         onChange={(e) => onChange(e.target.value)}
       >
         <option value="">Vælg foto</option>
-        {(media.data ?? []).map((m) => (
-          <option key={m.id} value={m.id}>
-            {m.title} ·{" "}
-            {m.capturedAt ??
-              (m.localCaptureDate
-                ? `${m.localCaptureDate} (lokal dato, tidszone ukendt)`
-                : "Optagedato ukendt")}
-          </option>
-        ))}
+        {rows
+          .filter((m) => m.projectId === undefined || m.projectId === projectId)
+          .map((m) => (
+            <option key={m.id} value={m.id}>
+              {m.title} ·{" "}
+              {m.capturedAt ??
+                (m.localCaptureDate
+                  ? `${m.localCaptureDate} (lokal dato, tidszone ukendt)`
+                  : "Optagedato ukendt")}
+            </option>
+          ))}
       </select>
     </label>
   );
@@ -267,26 +318,46 @@ function WatercourseRegistration({ projectId, organizationId, actorId, canEdit, 
           En droneoriginal verificeres særskilt under undersøgelsens fotopunkter, før den kan bruges
           som bekræftet fotokilde i en godkendt rapport.
         </p>
-        {(media.error ||
-          versions.error ||
-          observations.error ||
-          primary.error ||
-          secondary.error) && (
-          <p role="alert" className="text-destructive text-sm">
-            {media.error?.message ??
-              versions.error?.message ??
-              observations.error?.message ??
-              primary.error?.message ??
-              secondary.error?.message}
+        {failed ? (
+          <div role="alert">
+            {denied
+              ? "Ingen adgang til registreringens kilder."
+              : "Registreringens kilder er ukendte."}
+            <button
+              type="button"
+              className="min-h-11 px-2 underline"
+              onClick={() => {
+                for (const q of lists) if (q.isError) void q.refetch();
+              }}
+            >
+              Hent igen
+            </button>
+          </div>
+        ) : pending ? (
+          <p role="status">Kontrollerer kilder…</p>
+        ) : unavailable ? (
+          <p role="alert">
+            Det valgte foto kan ikke bekræftes i denne sag.{" "}
+            {place ? "Luk registreringen, og vælg kilden igen på kortet." : "Vælg en anden kilde."}
           </p>
+        ) : (
+          (primary.error || secondary.error) && (
+            <p role="alert" className="text-destructive text-sm">
+              {primary.error?.message ?? secondary.error?.message}
+            </p>
+          )
         )}
         {canEdit ? (
           <>
             <div className="grid md:grid-cols-2 gap-4">
               <div className="space-y-2">
                 {photoSelect(beforeId, setBeforeId, afterId ? "Førfoto" : "Primært kildefoto")}
-                <PhotoEvidence photo={before} />
-                {beforeId && (
+                <PhotoEvidence
+                  photo={before}
+                  selected={!!beforeId}
+                  loading={pending || primary.loading}
+                />
+                {first && (
                   <button
                     type="button"
                     className="text-sm underline"
@@ -311,8 +382,12 @@ function WatercourseRegistration({ projectId, organizationId, actorId, canEdit, 
               </div>
               <div className="space-y-2">
                 {photoSelect(afterId, setAfterId, "Efterfoto ved sammenligning (valgfrit)")}
-                <PhotoEvidence photo={after} />
-                {afterId && (
+                <PhotoEvidence
+                  photo={after}
+                  selected={!!afterId}
+                  loading={pending || secondary.loading}
+                />
+                {second && (
                   <button
                     type="button"
                     className="text-sm underline"
@@ -395,13 +470,34 @@ function WatercourseRegistration({ projectId, organizationId, actorId, canEdit, 
             </label>
             <button
               disabled={
-                add.isPending || !matchesPlace || !latest || !before || Boolean(afterId && !after)
+                add.isPending ||
+                pending ||
+                failed ||
+                unavailable ||
+                !matchesPlace ||
+                !latest ||
+                !before ||
+                Boolean(afterId && !after)
               }
               className="rounded bg-primary text-primary-foreground px-3 py-2 text-sm disabled:opacity-50"
               onClick={() => add.mutate()}
             >
               {add.isPending ? "Gemmer…" : "Gem observation til gennemgang"}
             </button>
+            {saved && !failed && !pending && !unavailable && (
+              <div className="space-y-2 text-sm">
+                <p role="status">{saved.message}</p>
+                {saved.show && !text && !featureKey && (
+                  <button
+                    type="button"
+                    className="min-h-11 rounded-lg border px-3"
+                    onClick={saved.show}
+                  >
+                    Vis den gemte observation på kortet
+                  </button>
+                )}
+              </div>
+            )}
           </>
         ) : (
           <div aria-label="Gemte kildefotos">
@@ -415,7 +511,7 @@ function WatercourseRegistration({ projectId, organizationId, actorId, canEdit, 
           </p>
         )}
         <div className="space-y-3">
-          {observations.isSuccess && !visible?.length && (
+          {observations.isSuccess && !pending && !failed && !visible?.length && (
             <p className="text-sm">Der er endnu ingen gemte fotoobservationer.</p>
           )}
           {visible?.map((o) => (
@@ -488,11 +584,23 @@ function WatercourseRegistration({ projectId, organizationId, actorId, canEdit, 
     </div>
   );
 }
-function PhotoEvidence({ photo }: { photo?: ProjectMediaItem & { localCaptureDate?: string } }) {
+function PhotoEvidence({
+  photo,
+  selected,
+  loading,
+}: {
+  selected?: boolean;
+  loading?: boolean;
+  photo?: ProjectMediaItem & { localCaptureDate?: string };
+}) {
   if (!photo)
     return (
       <div className="h-48 border rounded grid place-items-center text-sm text-muted-foreground">
-        Intet foto valgt
+        {!selected
+          ? "Intet foto valgt"
+          : loading
+            ? "Kontrollerer foto…"
+            : "Det valgte foto kan ikke vises."}
       </div>
     );
   return (

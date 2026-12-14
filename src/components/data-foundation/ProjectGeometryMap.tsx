@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { watchMapTiles, type TileStatus } from "./map-tile-status";
 import { useMapContainerResize } from "@/hooks/use-map-container-resize";
 import type { GeoJSON as LeafletGeoJSON, Map as LeafletMap, PathOptions } from "leaflet";
 import "leaflet/dist/leaflet.css";
@@ -50,6 +51,7 @@ export function ProjectGeometryMap({
   const [activeBuffer, setActiveBuffer] = useState<ActiveBuffer>("none");
   const [ready, setReady] = useState(0);
   const [bufferReady, setBufferReady] = useState(0);
+  const [tileStatus, setTileStatus] = useState<TileStatus>(null);
   const [bufferError, setBufferError] = useState(false);
 
   useEffect(() => {
@@ -57,6 +59,8 @@ export function ProjectGeometryMap({
     if (!geometry.hasValidGeometry && !geometry.centroid) return;
 
     let cancelled = false;
+    let stopWatching: (() => void) | undefined;
+    setTileStatus(null);
     bufferDataRef.current = null;
     bufferLayerRef.current = null;
     setBufferError(false);
@@ -73,16 +77,22 @@ export function ProjectGeometryMap({
         shadowUrl: "https://unpkg.com/leaflet@1.9.4/dist/images/marker-shadow.png",
       });
 
+      const addBackground = (map: LeafletMap, maxZoom: number) => {
+        const tiles = L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
+          attribution: '© <a href="https://openstreetmap.org">OpenStreetMap</a>',
+          maxZoom,
+        });
+        stopWatching = watchMapTiles(map, tiles, setTileStatus);
+        tiles.addTo(map);
+      };
+
       if (geometry.hasValidGeometry && geometry.polygon) {
         const map = L.map(mapRef.current, {
           zoomControl: true,
           scrollWheelZoom: false,
           trackResize: !hasReach,
         });
-        L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-          attribution: '© <a href="https://openstreetmap.org">OpenStreetMap</a>',
-          maxZoom: 19,
-        }).addTo(map);
+        addBackground(map, 19);
 
         const latLngs = geometry.polygon.coordinates.map((ring) =>
           ring.map((c) => [c[1], c[0]] as [number, number]),
@@ -109,9 +119,7 @@ export function ProjectGeometryMap({
           scrollWheelZoom: false,
           trackResize: !hasReach,
         });
-        L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-          attribution: '© <a href="https://openstreetmap.org">OpenStreetMap</a>',
-        }).addTo(map);
+        addBackground(map, 18);
         map.setView([geometry.centroid.lat, geometry.centroid.lng], 14);
         L.marker([geometry.centroid.lat, geometry.centroid.lng])
           .addTo(map)
@@ -154,6 +162,7 @@ export function ProjectGeometryMap({
 
     return () => {
       cancelled = true;
+      stopWatching?.();
       if (mapInstance.current) {
         mapInstance.current.remove();
         mapInstance.current = null;
@@ -263,7 +272,7 @@ export function ProjectGeometryMap({
     );
   }
 
-  return (
+  const viewport = (
     <div className="relative rounded-xl overflow-hidden border" style={{ height }}>
       <div ref={mapRef} className="h-full w-full" />
 
@@ -309,5 +318,18 @@ export function ProjectGeometryMap({
         ))}
       </div>
     </div>
+  );
+  return (
+    <>
+      {viewport}
+      {tileStatus && (
+        <p role="status" className="mt-1 text-sm">
+          {tileStatus === "missing"
+            ? "Baggrundskortet fra OpenStreetMap er utilgængeligt i dette udsnit."
+            : "Baggrundskortet fra OpenStreetMap er kun delvist indlæst i dette udsnit."}{" "}
+          Projektets egne lag vises uafhængigt af baggrundskortet.
+        </p>
+      )}
+    </>
   );
 }
