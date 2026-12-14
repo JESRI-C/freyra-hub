@@ -62,8 +62,8 @@ async function render(canContribute = true, actorId = actor, savedObservation?: 
     ),
   );
   await flush();
-    // History and task photos are gated on the first access response.
-    await flush();
+  // History and task photos are gated on the first access response.
+  await flush();
 }
 const button = (text: string) =>
   [...host.querySelectorAll("button")].find((b) => b.textContent === text)!;

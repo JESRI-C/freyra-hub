@@ -19,6 +19,9 @@ it.each(["own", "other", "lost", "changed"])(
       time_id: id(90),
       actor_id: mode === "own" ? actor : id(10),
       minutes: 25,
+      break_minutes: 5,
+      rejection: null,
+      correction: "Rettet efter gennemgang",
       version: 2,
       approved: false,
     };
@@ -70,14 +73,16 @@ it.each(["own", "other", "lost", "changed"])(
           </QueryClientProvider>,
         ),
       );
-      await see("25 min.");
+      await see("25 min. · Pause 5 min. · Version 2");
+      await see("Rettelse · Rettet efter gennemgang");
       expect(rpc).toHaveBeenCalledWith(
-        "list_work_order_time_for_review",
+        "list_work_order_time_decisions",
         expect.objectContaining({
           p_project_id: scope.projectId,
           p_organization_id: scope.organizationId,
           p_action_id: actionId,
           p_work_date: "2026-12-15",
+          p_after_actor_id: null,
         }),
       );
       expect(insert).not.toHaveBeenCalled();
@@ -86,13 +91,16 @@ it.each(["own", "other", "lost", "changed"])(
         await see("anden projektleder");
         return;
       }
-      const approve = host.querySelector("button")!;
+      const approve = [...host.querySelectorAll("button")].find(
+        (button) => button.textContent === "Godkend version 2",
+      )!;
+      expect(approve).toBeDefined();
       await act(async () => {
         approve.click();
         approve.click();
       });
       if (mode === "changed") {
-        await see("Gennemgå den nye version");
+        await see("Tidsregistreringen er ændret. Gennemgå den aktuelle version.");
         await see("Godkend version 3");
         expect(row.approved).toBe(false);
       } else await see("Godkendt");
