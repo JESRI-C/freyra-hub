@@ -688,7 +688,9 @@ test("employee corrects a returned job from the map and a separate manager appro
   const time = task.getByRole("region", { name: "Mine registrerede timer", exact: true });
   await time.getByLabel("Dato for arbejdet", { exact: true }).fill(workDate);
   await time.getByRole("button", { name: "Registrér tid", exact: true }).click();
-  await time.getByLabel("Arbejdstid i minutter", { exact: true }).fill("45");
+  await time.getByLabel("Arbejdstid i minutter inkl. pause", { exact: true }).fill("60");
+  await time.getByLabel("Pause i minutter", { exact: true }).fill("15");
+  await expect(time.getByText("Efter pause · 45 min.", { exact: true })).toBeVisible();
   await retryUsageAfterLostResponse(
     page,
     "work_order_time_versions",
@@ -697,6 +699,7 @@ test("employee corrects a returned job from the map and a separate manager appro
     /^Registrér arbejdstid$/,
   );
   await expect(time).toContainText("45 min. · Version 1");
+  await expect(time).toContainText("Fratrukket pause på 15 min.");
   await expect(time).toContainText("Afventer godkendelse");
   await task
     .locator("summary")

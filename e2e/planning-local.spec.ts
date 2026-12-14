@@ -65,11 +65,13 @@ test("field account is denied the planner by the real server", async ({ page }) 
   // A direct link still needs server-side authorization even if the worker starts elsewhere.
   await page.goto("/app/work-orders?view=planning");
   await expect(page).toHaveURL(/\/app\/work-orders\?view=planning$/);
+  const denial = page.getByRole("alert").filter({
+    hasText: "Du har ikke adgang til arbejdsordrerne i dette udvalg.",
+  });
+  await expect(denial).toBeVisible();
   await expect(
-    page.getByText(
-      "Arbejdsordrerne kunne ikke hentes. Kontrollér forbindelsen og din projektlederadgang.",
-    ),
-  ).toBeVisible();
+    denial.getByRole("link", { name: "Gå til mine opgaver", exact: true }),
+  ).toHaveAttribute("href", "/opgaver");
   await expect(page.getByRole("region", { name: "Ugeplan på tværs af sager" })).toHaveCount(0);
   await expect(page.locator("body")).not.toContainText("Syntetisk opgave A");
 });
