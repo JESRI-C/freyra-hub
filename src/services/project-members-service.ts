@@ -1,5 +1,6 @@
 // Project members & roles service
 
+import type { Tables } from "@/integrations/supabase/types";
 import { isSupabaseConfigured, supabase } from "@/lib/supabase/client";
 import { logAuditEvent } from "@/services/audit-service";
 
@@ -87,24 +88,17 @@ export async function listProjectMembers(projectId: string): Promise<ProjectMemb
   try {
     const ids = members.map((m) => m.user_id);
     if (ids.length > 0 && supabase) {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const { data: profiles } = await (supabase as any)
+      const { data: profiles } = await supabase
         .from("profiles")
-        .select("id, email, full_name, display_name")
+        .select("id, email, full_name")
         .in("id", ids);
-      const map = new Map<string, { email?: string; full_name?: string; display_name?: string }>();
-      for (const p of (profiles ?? []) as Array<{
-        id: string;
-        email?: string;
-        full_name?: string;
-        display_name?: string;
-      }>) {
-        map.set(p.id, p);
-      }
+      // The shared client's legacy schema omits profiles. Use the generated public row type.
+      const visible: Pick<Tables<"profiles">, "id" | "email" | "full_name">[] = profiles ?? [];
+      const map = new Map(visible.map((p) => [p.id, p]));
       for (const m of members) {
         const p = map.get(m.user_id);
         m.email = p?.email ?? null;
-        m.display_name = p?.display_name ?? p?.full_name ?? null;
+        m.display_name = p?.full_name ?? null;
       }
     }
   } catch {
